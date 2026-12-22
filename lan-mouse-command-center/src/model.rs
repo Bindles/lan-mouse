@@ -772,11 +772,17 @@ pub fn extras_label(on: bool) -> &'static str {
 }
 
 pub fn extras_args(on: bool) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "extras".into(),
         if on { "on" } else { "off" }.into(),
         "--json".into(),
-    ]
+        "--source".into(),
+        "Command Center".into(),
+    ];
+    if on {
+        args.push("--confirm".into());
+    }
+    args
 }
 
 pub fn send_note_args(target: &str, text: &str) -> Vec<String> {
@@ -1036,8 +1042,21 @@ mod tests {
         assert_eq!(game_mode_args(false), vec!["game", "off", "--json"]);
         assert_eq!(extras_label(false), "Transfer: OFF");
         assert_eq!(extras_label(true), "Transfer: ON");
-        assert_eq!(extras_args(true), vec!["extras", "on", "--json"]);
-        assert_eq!(extras_args(false), vec!["extras", "off", "--json"]);
+        assert_eq!(
+            extras_args(true),
+            vec![
+                "extras",
+                "on",
+                "--json",
+                "--source",
+                "Command Center",
+                "--confirm"
+            ]
+        );
+        assert_eq!(
+            extras_args(false),
+            vec!["extras", "off", "--json", "--source", "Command Center"]
+        );
         assert!(status().extras);
         assert!(status().game_mode);
         assert!(!StatusJson::default().game_mode);

@@ -2,9 +2,10 @@
 //!
 //! Clipboard sync, file drag/drop, drag process/window handoff, desk messages
 //! and the phone page are all off by default. They turn on only for the current
-//! session in the Options panel (tap F1) or with `lan-mouse extras on`. Old
-//! `config.toml` values cannot turn them on. The flag lives in
-//! `$XDG_RUNTIME_DIR` and disappears on logout or reboot.
+//! session after explicit confirmation in the Options panel (tap F1) or with
+//! `lan-mouse extras on --confirm`. A single click, key press, edge touch or
+//! plain `extras on` cannot turn them on. Old `config.toml` values are ignored.
+//! The flag lives in `$XDG_RUNTIME_DIR` and disappears on logout or reboot.
 
 use std::fs;
 use std::path::PathBuf;
@@ -14,6 +15,8 @@ use std::process::{Command, Stdio};
 use clap::{Args as ClapArgs, ValueEnum};
 
 const EXTRAS_FILE: &str = "lan-mouse-extras";
+/// Written only by a confirmed turn-on: "<user> via <source> at <time>".
+pub const EXTRAS_BY_FILE: &str = "lan-mouse-extras-by";
 /// Written as "1" while F1 is held and "0" after release. The handoff watcher
 /// reads it so a window is sent only when F1 is held on purpose.
 pub const F1_HELD_FILE: &str = "lan-mouse-f1";
@@ -35,6 +38,12 @@ pub struct ExtrasArgs {
     /// on, off, toggle or status (default: toggle)
     #[arg(value_enum, default_value = "toggle")]
     pub action: ExtrasAction,
+    /// required to turn Transfer mode and window handoff on
+    #[arg(long)]
+    pub confirm: bool,
+    /// who asked for the change (written to the log)
+    #[arg(long, default_value = "command line")]
+    pub source: String,
     /// print machine-readable JSON for scripts and other apps
     #[arg(long)]
     pub json: bool,
@@ -54,9 +63,44 @@ fn write_flag(name: &str, on: bool) {
     let _ = fs::write(flag_path(name), if on { "1" } else { "0" });
 }
 
-/// True when the user turned extras on for this session.
+/// The user name written to the log when Transfer mode is turned on.
+pub fn actor() -> String {
+    ["USER", "LOGNAME", "USERNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "unknown user".to_string())
+}
+
+/// Who turned Transfer mode and window handoff on for this session.
+pub fn turned_on_by() -> Option<String> {
+    fs::read_to_string(flag_path(EXTRAS_BY_FILE))
+        .ok()
+        .map(|text| text.trim().to_string())
+        .filter(|text| !text.is_empty())
+}
+
+/// True only when the user confirmed turning extras on for this session.
 pub fn is_on() -> bool {
-    read_flag(EXTRAS_FILE)
+    read_flag(EXTRAS_FILE) && turned_on_by().is_some()
+}
+
+fn clean_label(value: &str) -> String {
+    let cleaned: String = value.chars().filter(|c| !c.is_control()).take(64).collect();
+    let cleaned = cleaned.trim();
+    if cleaned.is_empty() {
+        "unknown source".to_string()
+    } else {
+        cleaned.to_string()
+    }
+}
+
+fn turn_on_help() -> String {
+    "Window handoff and Transfer mode are OFF. Turning them ON needs explicit confirmation: use Options (F1), or run `lan-mouse extras on --confirm`.".into()
 }
 
 /// Remove stale handoff input-block markers (left button, drop tab).
@@ -65,9 +109,10 @@ pub fn clear_input_markers() {
     let _ = fs::remove_file(flag_path("lan-mouse-left"));
 }
 
-/// Clear Transfer mode and stale handoff markers (left button, drop tab).
+/// Clear Transfer mode, its confirmation record and stale handoff markers.
 pub fn clear() {
     write_flag(EXTRAS_FILE, false);
+    let _ = fs::remove_file(flag_path(EXTRAS_BY_FILE));
     clear_input_markers();
 }
 
@@ -93,9 +138,9 @@ pub fn handoff_allowed(_config: &crate::config::Config) -> bool {
 
 pub fn extras_message(on: bool) -> &'static str {
     if on {
-        "Transfer mode on. Clipboard, file drag, window handoff, desk messages and the phone page are allowed for this session."
+        "Window handoff: ON. Transfer mode is ON: clipboard, files, messages and the phone page are allowed for this session."
     } else {
-        "Transfer mode off. Only mouse and keyboard sharing work."
+        "Window handoff: OFF. Only mouse and keyboard sharing work."
     }
 }
 
@@ -107,11 +152,27 @@ pub fn extras_json(on: bool) -> String {
     .to_string()
 }
 
-/// Set the session flag, clear stale handoff input markers, and start or stop
-/// the handoff service/daemon and the mouse daemon's sharing tasks to match.
-pub fn apply(on: bool) {
+/// Set the session flag, record who confirmed it, clear stale handoff input
+/// markers, and start or stop the handoff service/daemon and mouse sharing tasks.
+pub fn apply(on: bool, who: &str, source: &str) {
+    let who = clean_label(who);
+    let source = clean_label(source);
     clear_input_markers();
     set_flag(on);
+    if on {
+        let secs = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0);
+        let _ = fs::write(
+            flag_path(EXTRAS_BY_FILE),
+            format!("{who} via {source} at {secs}"),
+        );
+        log::info!("Window handoff and Transfer mode turned ON by {who} via {source}");
+    } else {
+        let _ = fs::remove_file(flag_path(EXTRAS_BY_FILE));
+        log::info!("Window handoff and Transfer mode turned OFF by {who} via {source}");
+    }
     sync_handoff_service(on);
     reload_mouse_service();
 }
@@ -212,19 +273,31 @@ pub fn notify(title: &str, body: &str) {
 }
 
 pub fn run(args: ExtrasArgs) -> Result<(), String> {
+    let who = actor();
+    let source = clean_label(&args.source);
     let on = match args.action {
         ExtrasAction::On => {
-            apply(true);
+            if !args.confirm {
+                return Err(turn_on_help());
+            }
+            apply(true, &who, &source);
             true
         }
         ExtrasAction::Off => {
-            apply(false);
+            apply(false, &who, &source);
             false
         }
         ExtrasAction::Toggle => {
-            let on = !is_on();
-            apply(on);
-            on
+            if is_on() {
+                apply(false, &who, &source);
+                false
+            } else {
+                if !args.confirm {
+                    return Err(turn_on_help());
+                }
+                apply(true, &who, &source);
+                true
+            }
         }
         ExtrasAction::Status => is_on(),
     };
@@ -242,8 +315,8 @@ mod tests {
 
     #[test]
     fn message_and_json_follow_state() {
-        assert!(extras_message(true).contains("Transfer mode on"));
-        assert!(extras_message(false).contains("Only mouse and keyboard"));
+        assert!(extras_message(true).contains("Window handoff: ON"));
+        assert!(extras_message(false).contains("Window handoff: OFF"));
         let on: serde_json::Value = serde_json::from_str(&extras_json(true)).unwrap();
         assert_eq!(on["extras"], true);
         assert_eq!(on["message"], extras_message(true));
@@ -257,5 +330,14 @@ mod tests {
         assert!(!allowed_with(true, false));
         assert!(allowed_with(false, true));
         assert!(allowed_with(true, true));
+    }
+
+    #[test]
+    fn turn_on_help_names_the_confirmation() {
+        let help = turn_on_help();
+        assert!(help.contains("--confirm"));
+        assert!(help.contains("F1"));
+        assert_eq!(clean_label("  Options\n "), "Options");
+        assert_eq!(clean_label("   "), "unknown source");
     }
 }

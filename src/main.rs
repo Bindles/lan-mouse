@@ -248,9 +248,13 @@ async fn run_service(config: Config) -> Result<(), ServiceError> {
         log::warn!("could not start the Windows F1 listener: {e}");
     }
     if lan_mouse::extras::is_on() {
+        let by = lan_mouse::extras::turned_on_by().unwrap_or_else(|| "unknown".into());
+        log::info!("Window handoff: ON. Transfer mode is ON (turned on by {by})");
         if let Some(dir) = config_path.parent() {
             lan_mouse::phone::spawn_server(dir, false);
         }
+    } else {
+        log::info!("Window handoff: OFF. Only mouse and keyboard sharing run");
     }
     log::info!("using config: {config_path:?}");
     log::info!("Press {release_bind:?} to release the mouse");

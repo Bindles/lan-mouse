@@ -1290,13 +1290,20 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
             set_activity(state, "Lan Mouse is off. Click Start Lan Mouse first.");
             return;
         }
-        let on = !current.extras;
-        let busy = if on {
-            "Turning extras on: file drag, messages, phone page and handoff..."
-        } else {
-            "Turning extras off: only mouse and keyboard stay on..."
-        };
-        run_action_with(state, extras_args(on), busy, false);
+        if !current.extras {
+            set_activity(
+                state,
+                "Window handoff and Transfer mode are OFF. Opening Options. Confirm there to turn them on.",
+            );
+            open_options(state);
+            return;
+        }
+        run_action_with(
+            state,
+            extras_args(false),
+            "Turning window handoff and extras off: only mouse and keyboard stay on...",
+            false,
+        );
     }
 
     fn open_options(state: &Rc<RefCell<State>>) {
@@ -1787,7 +1794,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         ));
         let extras_btn = gtk::Button::with_label(extras_label(false));
         extras_btn.set_tooltip_text(Some(
-            "Turn Transfer mode on or off for this session: file drag, desk messages, phone page and drag process/window handoff. Off by default. Tap F1 for Options.",
+            "Window handoff and Transfer mode are off by default. Click while off to open Options and confirm. Click while on to turn everything off.",
         ));
         let keys_btn = gtk::Button::with_label("Keys [Super+F1]");
         keys_btn.set_tooltip_text(Some("Open the Lan Mouse key sheet."));

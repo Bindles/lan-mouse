@@ -395,6 +395,14 @@ fn print_human(r: &StatusReport) {
         }
     );
     println!(
+        "Window handoff: {}",
+        if r.extras {
+            "ON - run: lan-mouse start to return to basics"
+        } else {
+            "OFF"
+        }
+    );
+    println!(
         "Extras: {}",
         if r.extras {
             "on - run: lan-mouse start to return to basics"

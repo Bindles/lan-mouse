@@ -6,9 +6,9 @@
 port = 4242
 
 # Every optional feature below is off by default. Old true values are ignored:
-# only Transfer mode (tap F1 -> Options, or `lan-mouse extras on`) turns
-# clipboard sync, file transfer, window handoff, messages and the phone page on
-# for the current session. `lan-mouse start` clears it off again.
+# only confirmed Transfer mode (Options F1 dialog, or `lan-mouse extras on
+# --confirm`) turns clipboard sync, file transfer, window handoff, messages and
+# the phone page on for the current session. `lan-mouse start` clears it off.
 # Share clipboard text, rich text and images with connected devices.
 clipboard = false
 # Copy files on one machine (Ctrl+C in file manager) and paste on the other.

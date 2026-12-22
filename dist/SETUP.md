@@ -230,8 +230,7 @@ shortcut or a Task Scheduler task. Set `download_dir` in
 
 ## Window handoff (Linux + Windows)
 
-Turn extras on first (tap **F1** and turn on Transfer mode in Options, or run `lan-mouse extras
-on`). Then hold **F1**, drag an allowed window (for example Freebuff) and push
+Turn extras on first (tap **F1**, turn on Transfer mode in Options and confirm **Turn on window handoff**, or run `lan-mouse extras on --confirm`). Then hold **F1**, drag an allowed window (for example Freebuff) and push
 it to the screen edge that faces the other PC. Lan Mouse checks that the other
 PC answers before it moves the window, and opens it in a viewer there. Type,
 click and scroll in the viewer. Click **Send back** to close the viewer and
@@ -361,7 +360,7 @@ enabled at login.
 You can start or repair basic mouse sharing at any time by clicking **Start
 Lan Mouse** in the app launcher, or with `lan-mouse start`. It clears Transfer
 mode, stops window handoff, refreshes the launcher and keeps login start
-enabled. Tap F1 (or run `lan-mouse extras on`) to turn on Transfer mode in
+enabled. Tap F1 and confirm **Turn on window handoff** in Options (or run `lan-mouse extras on --confirm`) to turn on Transfer mode in
 Options; that starts the handoff service too. Tap F1 to open Options, where
 you can turn Game mode and Transfer mode on or off and change drag process
 settings.
@@ -664,7 +663,7 @@ quality and frames per second in `handoff.toml`, and opens Advanced settings,
 the key sheet or Command Center. Transfer mode, Game mode, clipboard sync, file transfer, handoff, messages and
 the phone page start off by default; old config true values are ignored and
 nothing captures files, processes or windows or syncs the clipboard until
-Transfer mode is on for this session. The Linux Options panel was last
+Transfer mode is on for this session. Turning Transfer mode on always asks for confirmation; plain `extras on` without `--confirm` is refused. The Linux Options panel was last
 live-checked on 2026-12-21 (screenshot
 `dist/screenshot-options-linux.png`); the new tap-to-open build was not live
 checked on either PC yet. On Linux **SUPER + F1** opens the Lan Mouse key sheet

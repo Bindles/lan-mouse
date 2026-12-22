@@ -77,13 +77,13 @@ const ROAD_TASKS: &[RoadTask] = &[
     RoadTask {
         area: "Urgent",
         title: "F1 tap: Options",
-        detail: "Tap F1 to open Options: lock the mouse to this PC (Game mode) or turn on Transfer mode. Both start off.",
+        detail: "Tap F1 to open Options: lock the mouse to this PC (Game mode) or turn on Transfer mode with confirmation. Both start off.",
         state: TaskState::Built,
     },
     RoadTask {
         area: "Urgent",
         title: "Transfer mode: opt-in extras",
-        detail: "Clipboard sync, file drag, window handoff, desk messages, phone page, Transfer and Game mode stay off until you turn on Transfer mode in Options (tap F1).",
+        detail: "Clipboard sync, file drag, window handoff, desk messages, phone page, Transfer and Game mode stay off. Turning on window handoff needs explicit confirmation in Options (F1).",
         state: TaskState::Built,
     },
     RoadTask {
@@ -1225,7 +1225,7 @@ fn next_position(p: Position) -> Position {
 
 fn build_tray() -> Option<TrayIcon> {
     let open = MenuItem::with_id("open", "Open Settings", true, None);
-    let game = MenuItem::with_id("game", "Toggle Game Mode (F1)", true, None);
+    let game = MenuItem::with_id("game", "Toggle Game Mode", true, None);
     let save = MenuItem::with_id("save", "Save Config", true, None);
     let separator = PredefinedMenuItem::separator();
     let quit = MenuItem::with_id("quit", "Quit", true, None);

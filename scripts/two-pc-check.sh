@@ -21,15 +21,13 @@ row() {
   esac
 }
 
-# Handoff and discovery on UDP 4243 are opt-in (Transfer mode only, off by default).
+# Clipboard, files, handoff and discovery on UDP 4243 / TCP 4242 are opt-in:
+# only Transfer mode (the runtime extras flag) turns them on. Old config true
+# values are ignored. Off by default.
+runtime="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}"
 EXTRAS_WANTED=false
-if [ -f "$HOME/.config/lan-mouse/config.toml" ]; then
-  if grep -Eq '^[[:space:]]*handoff[[:space:]]*=[[:space:]]*true' "$HOME/.config/lan-mouse/config.toml" 2>/dev/null; then
-    EXTRAS_WANTED=true
-  fi
-fi
-if [ -f "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/lan-mouse-extras" ] && \
-   [ "$(tr -d '[:space:]' < "${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/lan-mouse-extras")" = "1" ]; then
+if [ -f "$runtime/lan-mouse-extras" ] && \
+   [ "$(tr -d '[:space:]' < "$runtime/lan-mouse-extras")" = "1" ]; then
   EXTRAS_WANTED=true
 fi
 
@@ -93,9 +91,15 @@ else
   row FAIL "udp 4243" "not listening"
 fi
 if ss -ltn 2>/dev/null | grep -q ':4242 '; then
-  row PASS "tcp 4242" "listening (clipboard and files)"
+  if [ "$EXTRAS_WANTED" = true ]; then
+    row PASS "tcp 4242" "listening (clipboard and files)"
+  else
+    row FAIL "tcp 4242" "listening while Transfer mode is off"
+  fi
+elif [ "$EXTRAS_WANTED" = false ]; then
+  row PASS "tcp 4242" "off (clipboard and files are opt-in)"
 else
-  row FAIL "tcp 4242" "not listening"
+  row FAIL "tcp 4242" "not listening (Transfer mode is on)"
 fi
 
 # Discovery: the new build answers its own probe with lm-here-1.

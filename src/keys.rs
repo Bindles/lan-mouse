@@ -20,9 +20,9 @@ pub struct KeysArgs {
 
 pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'static str)> {
     let extras_mode = if extras_on {
-        "Transfer mode is ON now. Tap F1 to open Options and turn it off."
+        "Window handoff: ON. Tap F1 to open Options and turn it off."
     } else {
-        "Tap F1 to open Options, then turn on Transfer mode for clipboard sync, file drag, desk messages, phone page and window handoff. Off by default."
+        "Window handoff: OFF. Tap F1 to open Options. Turning it on needs explicit confirmation."
     };
     vec![
         (
@@ -38,7 +38,7 @@ pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'
         ("SUPER + K", "Open all Omarchy keys."),
         (
             "Clipboard",
-            "Copies are shared with linked PCs by default. Everything else needs Transfer mode on.",
+            "Off by default. Needs Transfer mode on, with explicit confirmation in Options.",
         ),
     ]
 }

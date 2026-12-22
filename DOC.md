@@ -5,12 +5,16 @@
 All optional multi-PC features are off by default: clipboard sync, files,
 window handoff, messages, phone page, Transfer mode and Game mode. Old `true`
 values in `config.toml` are ignored; only Transfer mode for this session turns
-extras on. They turn on only for the current session by the runtime extras flag in
-`$XDG_RUNTIME_DIR/lan-mouse-extras` (Transfer mode: tap F1 to open Options and
-turn it on, or run `lan-mouse extras on`). A fresh install has no flag, so
-nothing syncs the clipboard, captures files, processes or windows, or opens the
-phone page until the user turns Transfer mode on. The flag is cleared on logout
-and on idle shutdown.
+extras on. They turn on only for the current session after explicit confirmation: tap F1
+to open Options, click Transfer mode and confirm **Turn on window handoff**, or
+run `lan-mouse extras on --confirm`. Plain `extras on` and `extras toggle`
+refuse without `--confirm`; no key press, edge touch, hover or stray click can
+enable handoff. The runtime flag lives in `$XDG_RUNTIME_DIR/lan-mouse-extras`
+and the confirmation record in `lan-mouse-extras-by` (user and source); both
+are cleared on logout, idle shutdown and `lan-mouse start`. The panel shows
+`Window handoff: ON` when on, and the log names who turned it on. A fresh
+install has nothing on, nothing extra starts at login, and reconnect never
+resumes extras or Game mode.
 
 Linux starts mouse sharing at graphical login: `lan-mouse.service` is enabled
 by a symlink in `graphical-session.target.wants` and uses `Restart=on-failure`

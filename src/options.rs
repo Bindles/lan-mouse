@@ -6,8 +6,10 @@
 //! also edits the drag process settings (JPEG quality, frames per second) and
 //! links to Advanced settings, the key sheet and Command Center.
 //!
-//! Linux opens a GTK window. Windows opens a small native dialog with the
-//! same two switches (Yes = Game mode, No = Transfer mode, Cancel = close).
+//! Turning Transfer mode and window handoff ON always asks for explicit
+//! confirmation. No single click or key press enables it. Linux opens a GTK
+//! window. Windows opens a native dialog (Yes = Game mode, No = Transfer mode,
+//! Cancel = close) and asks a second Yes/No question before turning handoff on.
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -97,11 +99,11 @@ pub fn parse_status(json: &str) -> Option<OptionsState> {
 pub fn drag_status_text(state: &OptionsState) -> String {
     if state.drag_allowed {
         format!(
-            "File and process drag are ON. Hold F1 and drag an allowed window to the {} edge, or drag files there.",
+            "Window handoff: ON. File and process drag are ON. Hold F1 and drag an allowed window to the {} edge, or drag files there.",
             state.edge
         )
     } else {
-        "File and process drag are OFF. Turn on Transfer mode to drag files or a process/window to the other PC."
+        "Window handoff: OFF. File and process drag are OFF. Turn on Transfer mode and confirm to use them."
             .to_string()
     }
 }
@@ -298,13 +300,34 @@ fn windows_options_text(state: &OptionsState) -> String {
     let transfer_action = if state.transfer_mode {
         "turn OFF"
     } else {
-        "turn ON"
+        "turn ON (asks to confirm)"
     };
     format!(
-        "Mouse sharing: on\r\nGame mode: {}\r\nTransfer mode: {}\r\n\r\nYes: {game_action} Game mode\r\nNo: {transfer_action} Transfer mode\r\nCancel: close",
+        "Mouse sharing: on\r\nGame mode: {}\r\nWindow handoff: {}\r\nTransfer mode: {}\r\n\r\nYes: {game_action} Game mode\r\nNo: {transfer_action} Window handoff and Transfer mode\r\nCancel: close",
         if state.game_mode { "ON" } else { "OFF" },
         if state.transfer_mode { "ON" } else { "OFF" },
+        if state.transfer_mode { "ON" } else { "OFF" },
     )
+}
+
+#[cfg(windows)]
+fn confirm_window_handoff() -> Result<bool, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDYES, MB_DEFBUTTON2, MB_ICONWARNING, MB_YESNO, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+    // SAFETY: plain message box with NUL-terminated HSTRING values and no pointers.
+    let result = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(
+                "Turn on window handoff and Transfer mode?\r\n\r\nThis lets Lan Mouse draw capture borders and hide windows, sync the clipboard, share files, send messages and open the phone page for this session.\r\n\r\nChoose Yes only if you want this now.",
+            ),
+            &HSTRING::from("Lan Mouse - Turn on window handoff"),
+            MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
+        )
+    };
+    Ok(result == IDYES)
 }
 
 #[cfg(windows)]
@@ -328,9 +351,24 @@ fn show_windows_dialog() -> Result<(), String> {
                     run_self_command_windows(&["game", action]);
                 }
                 DialogChoice::No if !state.mouse_active => return Ok(()),
+                DialogChoice::No if state.transfer_mode => {
+                    run_self_command_windows(&[
+                        "extras",
+                        "off",
+                        "--source",
+                        "Windows Options dialog",
+                    ]);
+                }
                 DialogChoice::No => {
-                    let action = if state.transfer_mode { "off" } else { "on" };
-                    run_self_command_windows(&["extras", action]);
+                    if confirm_window_handoff()? {
+                        run_self_command_windows(&[
+                            "extras",
+                            "on",
+                            "--confirm",
+                            "--source",
+                            "Windows Options dialog",
+                        ]);
+                    }
                 }
                 DialogChoice::Cancel => return Ok(()),
             }
@@ -407,6 +445,39 @@ fn sync_switch(sw: &gtk::Switch, syncing: &AtomicBool, value: bool) {
     }
 }
 
+/// Ask yes/no before turning on window handoff and Transfer mode. The default
+/// button is Cancel, so Enter or a stray click does not enable it.
+#[cfg(target_os = "linux")]
+fn confirm_window_handoff(parent: &gtk::ApplicationWindow) {
+    use gtk::prelude::*;
+    let dialog = gtk::MessageDialog::new(
+        Some(parent),
+        gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+        gtk::MessageType::Warning,
+        gtk::ButtonsType::None,
+        "Turn on window handoff and Transfer mode?",
+    );
+    dialog.set_secondary_text(Some(
+        "This lets Lan Mouse draw capture borders and hide windows, sync the clipboard, share files, send messages and open the phone page for this session. Choose Turn on window handoff only if you want this now.",
+    ));
+    dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+    dialog.add_button("Turn on window handoff", gtk::ResponseType::Accept);
+    dialog.set_default_response(gtk::ResponseType::Cancel);
+    dialog.connect_response(move |dialog, response| {
+        if response == gtk::ResponseType::Accept {
+            run_self_background(vec![
+                "extras".into(),
+                "on".into(),
+                "--confirm".into(),
+                "--source".into(),
+                "F1 Options panel".into(),
+            ]);
+        }
+        dialog.close();
+    });
+    dialog.present();
+}
+
 #[cfg(target_os = "linux")]
 fn save_drag_ui(quality: u8, fps: u32, notice: &gtk::Label) {
     let Some(path) = handoff_path() else {
@@ -477,10 +548,12 @@ fn show_window() -> Result<(), String> {
         .opt-section { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: #8b93a1; }
         .opt-card { background: #171b22; border: 1px solid #232a36; border-radius: 14px; padding: 14px; }
         .opt-card-on { border-color: #2c6a4a; background-color: #12251b; }
+        .opt-danger-card { border-color: #b91c1c; background-color: #2a1517; }
         .opt-card-title { font-size: 16px; font-weight: 700; color: #f4f6f8; }
         .opt-desc { font-size: 13px; color: #cdd3de; }
         .opt-hint { font-size: 12px; color: #8b93a1; }
         .opt-note { font-size: 12px; color: #60a5fa; }
+        .opt-danger { color: #ff6b6b; font-weight: 700; }
         .opt-btn { background: #202531; border: 1px solid #2c3340; border-radius: 9px; color: #e6e8eb; padding: 7px 12px; font-size: 13px; }
         .opt-btn:hover { background: #2b3344; }
         .opt-btn-primary { background: #2563eb; border: 1px solid #3b82f6; border-radius: 9px; color: #ffffff; font-weight: 700; padding: 8px 14px; font-size: 13px; }
@@ -594,7 +667,12 @@ fn show_window() -> Result<(), String> {
         transfer_state.add_css_class("opt-hint");
         transfer_state.set_xalign(0.0);
         transfer_state.set_wrap(true);
+        let handoff_label = gtk::Label::new(Some("Window handoff: OFF"));
+        handoff_label.add_css_class("opt-hint");
+        handoff_label.set_xalign(0.0);
+        handoff_label.set_wrap(true);
         transfer_card.append(&transfer_head);
+        transfer_card.append(&handoff_label);
         transfer_card.append(&transfer_state);
         root.append(&transfer_card);
 
@@ -714,13 +792,23 @@ fn show_window() -> Result<(), String> {
         }
         {
             let syncing = syncing.clone();
+            let window_for_transfer = window.clone();
             transfer_switch.connect_state_set(move |_, want| {
-                if !syncing.load(Ordering::SeqCst) {
-                    run_self_background(vec![
-                        "extras".into(),
-                        if want { "on" } else { "off" }.into(),
-                    ]);
+                if syncing.load(Ordering::SeqCst) {
+                    return gtk::glib::Propagation::Proceed;
                 }
+                if want {
+                    // Never enable from the switch itself: ask first, then
+                    // let the status poll show the confirmed state.
+                    confirm_window_handoff(&window_for_transfer);
+                    return gtk::glib::Propagation::Stop;
+                }
+                run_self_background(vec![
+                    "extras".into(),
+                    "off".into(),
+                    "--source".into(),
+                    "F1 Options panel".into(),
+                ]);
                 gtk::glib::Propagation::Proceed
             });
         }
@@ -847,6 +935,7 @@ fn show_window() -> Result<(), String> {
             let game_card = game_card.clone();
             let transfer_switch = transfer_switch.clone();
             let transfer_state = transfer_state.clone();
+            let handoff_label = handoff_label.clone();
             let transfer_card = transfer_card.clone();
             let drag_status = drag_status.clone();
             let drag_detail = drag_detail.clone();
@@ -867,11 +956,17 @@ fn show_window() -> Result<(), String> {
                     return gtk::glib::ControlFlow::Continue;
                 };
                 status_label.set_text(&format!(
-                    "Mouse sharing: {}   |   Game mode: {}   |   Transfer mode: {}",
+                    "Mouse sharing: {}   |   Game mode: {}   |   Window handoff: {}   |   Transfer mode: {}",
                     if state.mouse_active { "on" } else { "off" },
                     if state.game_mode { "ON" } else { "OFF" },
+                    if state.transfer_mode { "ON" } else { "OFF" },
                     if state.transfer_mode { "ON" } else { "OFF" }
                 ));
+                if state.transfer_mode {
+                    status_label.add_css_class("opt-danger");
+                } else {
+                    status_label.remove_css_class("opt-danger");
+                }
                 sync_switch(&game_switch, &syncing, state.game_mode);
                 sync_switch(&transfer_switch, &syncing, state.transfer_mode);
                 game_switch.set_sensitive(state.mouse_active);
@@ -882,8 +977,16 @@ fn show_window() -> Result<(), String> {
                 }
                 if state.transfer_mode {
                     transfer_card.add_css_class("opt-card-on");
+                    transfer_card.add_css_class("opt-danger-card");
+                    handoff_label.set_text("Window handoff: ON");
+                    handoff_label.remove_css_class("opt-hint");
+                    handoff_label.add_css_class("opt-danger");
                 } else {
                     transfer_card.remove_css_class("opt-card-on");
+                    transfer_card.remove_css_class("opt-danger-card");
+                    handoff_label.set_text("Window handoff: OFF");
+                    handoff_label.remove_css_class("opt-danger");
+                    handoff_label.add_css_class("opt-hint");
                 }
                 game_state.set_text(if !state.mouse_active {
                     "Lan Mouse is off. Start it first to use Game mode."
@@ -893,9 +996,9 @@ fn show_window() -> Result<(), String> {
                     "Off. Turn on to lock the mouse and keyboard to this PC."
                 });
                 transfer_state.set_text(if state.transfer_mode {
-                    "On. Clipboard sync, file drag, window handoff, messages and the phone page are allowed for this session."
+                    "Window handoff: ON. Clipboard sync, file drag, messages and the phone page are ON for this session. Run lan-mouse start to turn everything off."
                 } else {
-                    "Off. Clipboard sync, files, window handoff, messages and the phone page stay off. Turn on to use them for this session."
+                    "Window handoff: OFF. Clipboard sync, files, messages and the phone page stay off. Turning on asks for confirmation."
                 });
                 drag_status.set_text(&drag_status_text(&state));
                 drag_detail.set_text(&drag_detail_text(&state));

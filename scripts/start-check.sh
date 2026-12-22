@@ -77,6 +77,22 @@ else
   ok "no handoff process is running"
 fi
 
+if "$lm" extras on >/dev/null 2>&1; then
+  bad "extras on without --confirm succeeded"
+else
+  ok "window handoff/Transfer mode on without --confirm is refused"
+fi
+if "$lm" extras toggle >/dev/null 2>&1; then
+  bad "extras toggle without --confirm succeeded"
+else
+  ok "window handoff/Transfer mode toggle without --confirm is refused"
+fi
+if [ -e "$runtime/lan-mouse-extras-by" ] || [ "$(cat "$runtime/lan-mouse-extras" 2>/dev/null || echo 0)" = "1" ]; then
+  bad "an unconfirmed extras request changed state"
+else
+  ok "unconfirmed requests leave window handoff OFF"
+fi
+
 echo "== connect (up to 20 s) =="
 deadline=$((SECONDS + 20))
 connected=0
@@ -144,6 +160,11 @@ if [ "$extras" != "1" ]; then
   ok "Transfer mode is off (extras marker: $extras)"
 else
   bad "Transfer mode marker is still 1"
+fi
+if [ ! -e "$runtime/lan-mouse-extras-by" ]; then
+  ok "no window handoff confirmation record is left after start"
+else
+  bad "window handoff confirmation record still exists after start"
 fi
 for f in lan-mouse-left lan-mouse-drop; do
   if [ ! -e "$runtime/$f" ]; then
