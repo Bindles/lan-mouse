@@ -103,7 +103,7 @@ pub struct StatusJson {
     /// game mode is on: mouse and keyboard stay on this PC
     #[serde(default)]
     pub game_mode: bool,
-    /// session extras switch (hold F1 or `lan-mouse extras`)
+    /// session extras switch (Options via tap F1 or `lan-mouse extras`)
     #[serde(default)]
     pub extras: bool,
     pub handoff: HandoffJson,
@@ -753,9 +753,9 @@ pub fn update_args(target: &str) -> Vec<String> {
 
 pub fn game_mode_label(on: bool) -> &'static str {
     if on {
-        "Lock mouse: ON [F1]"
+        "Lock mouse: ON"
     } else {
-        "Lock mouse: OFF [F1]"
+        "Lock mouse: OFF"
     }
 }
 
@@ -768,11 +768,7 @@ pub fn game_mode_args(on: bool) -> Vec<String> {
 }
 
 pub fn extras_label(on: bool) -> &'static str {
-    if on {
-        "Transfer: ON [hold F1]"
-    } else {
-        "Transfer: OFF [hold F1]"
-    }
+    if on { "Transfer: ON" } else { "Transfer: OFF" }
 }
 
 pub fn extras_args(on: bool) -> Vec<String> {
@@ -1034,12 +1030,12 @@ mod tests {
 
     #[test]
     fn game_mode_label_parse_and_args() {
-        assert_eq!(game_mode_label(false), "Lock mouse: OFF [F1]");
-        assert_eq!(game_mode_label(true), "Lock mouse: ON [F1]");
+        assert_eq!(game_mode_label(false), "Lock mouse: OFF");
+        assert_eq!(game_mode_label(true), "Lock mouse: ON");
         assert_eq!(game_mode_args(true), vec!["game", "on", "--json"]);
         assert_eq!(game_mode_args(false), vec!["game", "off", "--json"]);
-        assert_eq!(extras_label(false), "Transfer: OFF [hold F1]");
-        assert_eq!(extras_label(true), "Transfer: ON [hold F1]");
+        assert_eq!(extras_label(false), "Transfer: OFF");
+        assert_eq!(extras_label(true), "Transfer: ON");
         assert_eq!(extras_args(true), vec!["extras", "on", "--json"]);
         assert_eq!(extras_args(false), vec!["extras", "off", "--json"]);
         assert!(status().extras);

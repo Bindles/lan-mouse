@@ -406,7 +406,7 @@ impl Share {
         if !self.config.messages_enabled() {
             return Err((
                 2,
-                "messages are off. Hold F1 to turn on extras, or set messages = true in config.toml."
+                "messages are off. Tap F1, turn on Transfer mode in Options, or set messages = true in config.toml."
                     .into(),
             ));
         }
@@ -446,7 +446,7 @@ impl Share {
         if !self.config.files_enabled() {
             return Err((
                 2,
-                "file transfer is off. Hold F1 to turn on extras, or set file_transfer = true in config.toml."
+                "file transfer is off. Tap F1, turn on Transfer mode in Options, or set file_transfer = true in config.toml."
                     .into(),
             ));
         }

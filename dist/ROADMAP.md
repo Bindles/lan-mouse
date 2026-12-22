@@ -10,8 +10,9 @@ Legend: `[x]` done, `[~]` built, needs a real two-PC check, `[ ]` next.
 ## Workflow roadmap (2026-12-21) - user priority order
 
 Goal: use one mouse and keyboard on both PCs with little friction. Linux
-starts on its own at login. Windows starts with one click. F1 locks the mouse
-for games, and F1 hold turns on rare extras. Work from top to bottom.
+starts on its own at login. Windows starts with one click. Tap F1 opens
+Options for games and rare extras; tap must work on both PCs. Work from top
+to bottom.
 
 ### P0 - Urgent for daily work
 
@@ -21,11 +22,10 @@ for games, and F1 hold turns on rare extras. Work from top to bottom.
 | `[~]` | Linux auto-start at login | `lan-mouse.service` enabled in `graphical-session.target.wants`; `lan-mouse-handoff.service` stays disabled. Mouse sharing is running now. Login and reboot check pending. |
 | `[x]` | Start Lan Mouse click on Linux | App launcher entry runs `lan-mouse-start` then `lan-mouse handoff ensure`. Live test: started mouse service and connected the peer. |
 | `[~]` | Windows manual start only | Windows has no Run key, Startup folder or Task Scheduler entry. New exe creates **Start Lan Mouse** on Desktop and Start Menu and adds F1 handling. Needs copy, `handoff update`, and live check on Windows. |
-| `[~]` | F1 tap: lock mouse to this PC (game mode) | Global F1 tap toggles game mode and refuses incoming control. Linux hotkey path tested on/off 2026-12-21; Windows hook built, physical F1 check pending. |
-| `[~]` | F1 hold: Transfer mode off/on | Hold F1 about 0.65 s toggles Transfer mode (extras): file and process/window drag, desk messages and phone page; handoff service starts and stops with it. Off by default. Linux tested 2026-12-21; Windows live check pending. |
-| `[~]` | F1 long hold: Options panel | Hold F1 about 1.8 s opens Options (`lan-mouse options`): Game mode (lock mouse to this PC until turned off), Transfer mode (file and process dragging opt-in from the same menu), drag process settings (JPEG quality, FPS, allowed apps), and links to Advanced settings, key sheet and Command Center. The 650 ms toggle is undone before the panel opens. Linux GTK window built and live checked (screenshot `dist/screenshot-options-linux.png`); Windows live check pending. |
-| `[x]` | Safety defaults | Clipboard on by default. Extras off by default. Idle shutdown after 2 hours. No Windows login autostart. |
-| `[~]` | Install new Windows build | New exe `dist/lan-mouse-windows-x86_64.exe` (7,672,832 bytes, SHA256 `d7c6682ab77b65fffe0ae010a3eab76c78d6a4f172d18c261b5c82a99ab20749`, built 2026-12-22 01:00 UTC) includes F1 tap/hold and Options wording. Copy it and run `handoff update` once; live check of Start Lan Mouse, F1 tap and F1 hold is pending. WinRM from Linux has no WSMan client, SSH 22 is closed and SMB 445 denies access. |
+| `[~]` | F1 tap opens Options | 2026-12-22: single tap F1 opens Options on Linux (GTK) and Windows (native Yes/No/Cancel dialog): Yes = Game mode, No = Transfer mode, Cancel = close. Hold gestures (650 ms Transfer toggle, 1800 ms Options) dropped; F1 + drag window still works and its release does not open Options. Linux `hotkey` and key-sheet tests pass; Windows cross-build passes; both live F1 checks pending Nick. |
+| `[~]` | Transfer mode off/on in Options | Turn Transfer mode on/off in Options (tap F1) or `lan-mouse extras on|off`; starts/stops handoff service/daemon. File transfer and process/window drag both require it (or the matching config key). Off by default; nothing is captured while off. Linux path built; Windows live check pending. |
+| `[x]` | Safety defaults | Clipboard on by default. `file_transfer`, `handoff`, `messages` and `phone` default false in config; no extras runtime flag on a fresh install; nothing reads, captures or sends files, processes or windows until opted in. Idle shutdown after 2 hours. No Windows login autostart. |
+| `[~]` | Install new Windows build | New exe `dist/lan-mouse-windows-x86_64.exe` (7,650,304 bytes, SHA256 `83745f19ffd3fdc3a47b5780fe6bc568e9b3d553c4bcd6e178a519d7859d84a8`, built 2026-12-22 17:15 UTC) has tap-F1 Options dialog and opt-in defaults; `dist/lan-mouse-windows-x86_64.zip` has the one-click installer. Copy the zip/exe to Windows and run `install-windows.cmd` (or `handoff update`); live check of Start Lan Mouse and tap F1 opens Options is pending. WinRM from Linux has no WSMan client, SSH 22 is closed and SMB 445 denies access. |
 
 ### P1 - Next (workflow extras when needed)
 
@@ -35,17 +35,17 @@ for games, and F1 hold turns on rare extras. Work from top to bottom.
 | `[~]` | Drag a process/window to the other PC | Built: hold F1 and drag an allowed window to the facing edge, then **Send back**. Needs a real two-PC drag check. |
 | `[~]` | Drop files on a viewer | Built. Needs a real two-PC check. |
 | `[~]` | Real game session check | Test F1 tap with Fortnite and confirm the mouse stays on this PC. |
-| `[ ]` | Reboot test on both PCs | Confirm Linux starts mouse sharing at login, Windows stays off until **Start Lan Mouse**, and F1 works on both PCs. |
+| `[ ]` | Reboot test on both PCs | Nick: confirm Linux starts mouse sharing at login, Windows stays off until **Start Lan Mouse**, and tap F1 opens Options on both PCs. |
 
 ### P2 - Later (less used, stay opt-in)
 
 | | Task | State |
 |---|---|---|
-| `[~]` | Desk messages and phone page | Built and tested on Linux; phone page needs port 8787 open and a live phone check. |
+| `[~]` | Desk messages and phone page | Built and tested on Linux; 2026-12-22 live loopback check on temp config/port passed (GET 200, wrong token 404, empty/2100-byte 400, Unicode prompt 303 to agent). Real phone over Wi-Fi still needs UFW 8787 open and Nick's phone. |
 | `[~]` | Third PC (3 max) | Core built; live check with PC3 `10.0.0.168` pending. |
 | `[~]` | Remote install and update (`install-on`, `update-on`) | Built; Windows transport limit from Linux; live check pending. |
 | `[~]` | Tiny PC bus for other tools | Built on Linux and Windows; BuffDeck consumer pending. |
-| `[~]` | Settings and Command Center look check | New labels built; visual look check pending. |
+| `[~]` | Settings and Command Center look check | 2026-12-22 headless sway 1280x900 look check with temp HOME: Settings fits and shows the new F1/opt-in text; Command Center header was too wide with the new Lock mouse / Transfer / Keys buttons, fixed with title on top and buttons below, re-captured and checked. Real Hyprland session visual check and human read still open. |
 
 ## Release shape (user goal, 2026-12-17)
 
@@ -62,16 +62,18 @@ What is built vs missing:
   Linux settings app has the **PCs on your network** card and a **Control
   center** card for devices, network and local commands; `lan-mouse center
   [--json]` prints the same local summary.
-- Missing for a real release: a single package per OS to run once on a fresh
-  PC (no dev repo, no cargo). Linux package is built 2026-12-22:
-  `scripts/package-linux.sh` makes `dist/lan-mouse-linux-x86_64.tar.gz` with
-  the binaries and `dist/install-linux.sh`; a fresh-PC run and the Windows
-  installer are still open. Also open: a no-channel path for a fresh target
-  PC (copy one line or one file, or an open admin channel); Windows settings
-  app / installer; keyring for admin credentials; signed builds and a 1.0 tag
-  (on user go). Discovery, install-on/update-on, the 3-PC cap, per-edge handoff
-  targets, the desk map, and the tiny PC bus (`send` / `listen --json`) are
-  built; live checks remain.
+- Single package per OS for a fresh PC (no dev repo, no cargo): Linux
+  `dist/lan-mouse-linux-x86_64.tar.gz` (`scripts/package-linux.sh` +
+  `dist/install-linux.sh`) and Windows `dist/lan-mouse-windows-x86_64.zip`
+  (`scripts/package-windows.sh` + `install-windows.ps1`/`.cmd`) are built
+  2026-12-22. Fresh-PC runs on both OSes are pending (Nick).
+- Still missing: a no-channel path for a fresh target PC (copy one line or one
+  file, or an open admin channel); Windows settings app; keyring for admin
+  credentials (decision: keep using existing SSH keys / WinRM session only for
+  now; keyring is a later option for Nick to approve); signed builds and a 1.0
+  tag (on user go). Discovery, install-on/update-on, the 3-PC cap, per-edge
+  handoff targets, the desk map, and the tiny PC bus (`send` / `listen
+  --json`) are built; live checks remain.
 
 ## Card 1 - Always on
 
@@ -121,7 +123,7 @@ What is built vs missing:
 |---|---|---|
 | `[x]` | Loopback and smoke test | Scripted check on Linux (14/14) plus a two-PC script for services, ports, link, config and peer (Windows 12/12). Linux handoff loopback passed 2 clean runs (Hello, JPEG frame, hidden focus, typed key reached the terminal, Send back restored the window). Human checks cover drag, type, click, scroll, Send back and reconnect. (FIN-02) |
 | `[x]` | Release size | Windows exe stays 6-7 MB, no console window, no admin needed after the one-time firewall rules. |
-| `[~]` | Installer and readme | Readme has screenshots and the Options panel. Linux one-click installer `dist/install-linux.sh` and tarball builder `scripts/package-linux.sh` built 2026-12-22 (unpack, run `./install-linux.sh`, no repo or cargo; installs binaries, desktop entries, units, login start, runs `handoff ensure`); `scripts/install-linux-check.sh` passes 21/21 in a temp home with fake systemctl/ufw and leaves the real home unchanged. Fresh-PC run, Windows installer and human read check still open. (FIN-08, SETUP-08) |
+| `[~]` | Installer and readme | Readme has screenshots, tap-F1 Options, opt-in switches and install steps. Linux one-click installer `dist/install-linux.sh` + `scripts/package-linux.sh` (check script 21/21 pass); Windows one-click installer `dist/install-windows.ps1` + `install-windows.cmd` + `scripts/package-windows.sh` built 2026-12-22 (`scripts/install-windows-check.sh` passes; PowerShell syntax parses). No credentials stored (`-NoFirewall` skips UAC). Fresh-PC runs on both OSes and human read check still open. (FIN-08, SETUP-08) |
 | `[ ]` | Reboot test and 1.0 tag | Both directions pass the full list after a reboot on both PCs, then tag version 1.0. (FIN-08) |
 
 ## Card 6 - Finish and polish 1.0 (GATE - starts now, blocks cards 7-9)
@@ -157,7 +159,7 @@ one-time ask. No new LAN port.
 | `[~]` | SETUP-05 Manager PCs view | Simple view lists PCs with state; one button Install / Update; Scan network. Built; UI look check pending. |
 | `[~]` | SETUP-06 Firewall and autostart helper | Install writes systemd units / runs `handoff ensure`; adds missing 4242/4243 rules with `sudo -n` or prints one manual rule; Windows adds private-profile rules. Built; live check pending. |
 | `[~]` | SETUP-07 One-click update | `update-on` pushes this build, restarts, reports result. Built; live check pending (blocked by SETUP-03 transport limit from Linux). |
-| `[~]` | SETUP-08 Safety and docs | No secrets in reply/config; fake CLI tests; SETUP.md has the contract and BuffDeck hook. Keyring storage and 3-PC cap line still open (no password is stored today - SSH keys/WinRM session only). |
+| `[~]` | SETUP-08 Safety and docs | No secrets in reply/config; fake CLI tests; SETUP.md has the contract and BuffDeck hook. Decision 2026-12-22: do not store credentials anywhere; keep using the existing admin channel (SSH keys / WinRM session) only. Keyring storage is a later option for Nick to approve. 3-PC cap line in docs. |
 
 ## Card 8 - Third PC, 3 max (after card 7)
 

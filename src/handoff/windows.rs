@@ -1836,7 +1836,7 @@ fn read_handoff_cfg(config_path: &Path) -> HandoffConfig {
     HandoffConfig::default()
 }
 
-/// Start or stop only the handoff daemon for the F1 hold (extras on/off).
+/// Start or stop only the handoff daemon for the extras switch (Transfer mode).
 /// The mouse daemon stays up either way.
 pub fn sync_handoff_daemon(config_path: &Path, on: bool) -> Result<(), String> {
     if !on {
@@ -1873,7 +1873,7 @@ fn write_if_different(path: &Path, text: &str) -> bool {
 fn ensure_shortcuts(launcher: &Path, exe: &Path) -> bool {
     let app = app_dir();
     let script = format!(
-        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $vbs={vbs}; $exe={exe}; $dirs=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); foreach($d in $dirs){{ if($d){{ $p=Join-Path $d 'Start Lan Mouse.lnk'; $s=$w.CreateShortcut($p); $s.TargetPath=Join-Path $env:SystemRoot 'System32\\wscript.exe'; $s.Arguments='\"'+$vbs+'\"'; $s.WorkingDirectory={work}; $s.IconLocation=$exe+',0'; $s.Description='Start Lan Mouse: mouse and keyboard sharing. Tap F1 locks the mouse; hold F1 turns on extras.'; $s.Save() }} }}",
+        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $vbs={vbs}; $exe={exe}; $dirs=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); foreach($d in $dirs){{ if($d){{ $p=Join-Path $d 'Start Lan Mouse.lnk'; $s=$w.CreateShortcut($p); $s.TargetPath=Join-Path $env:SystemRoot 'System32\\wscript.exe'; $s.Arguments='\"'+$vbs+'\"'; $s.WorkingDirectory={work}; $s.IconLocation=$exe+',0'; $s.Description='Start Lan Mouse: mouse and keyboard sharing. Tap F1 opens Options.'; $s.Save() }} }}",
         vbs = ps_single_quote(&launcher.display().to_string()),
         exe = ps_single_quote(&exe.display().to_string()),
         work = ps_single_quote(&app.display().to_string()),

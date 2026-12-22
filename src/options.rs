@@ -1,10 +1,13 @@
-//! `lan-mouse options`: the panel opened by a long F1 hold.
+//! `lan-mouse options`: the panel opened by a single F1 tap.
 //!
 //! The panel switches **Game mode** (lock the mouse and keyboard to this PC
 //! until turned off) and **Transfer mode** (the session extras switch: file
 //! drag, drag process/window handoff, desk messages and the phone page). It
 //! also edits the drag process settings (JPEG quality, frames per second) and
 //! links to Advanced settings, the key sheet and Command Center.
+//!
+//! Linux opens a GTK window. Windows opens a small native dialog with the
+//! same two switches (Yes = Game mode, No = Transfer mode, Cancel = close).
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -166,13 +169,17 @@ pub fn run(_args: OptionsArgs) -> Result<(), String> {
     {
         show_window()
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        show_windows_dialog()
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         Err("the Options panel is not available on this OS yet".into())
     }
 }
 
-/// Open the Options panel in a new process (used by the long F1 hold).
+/// Open the Options panel in a new process or window (used by the F1 tap).
 pub fn spawn_open() {
     #[cfg(target_os = "linux")]
     {
@@ -188,10 +195,149 @@ pub fn spawn_open() {
             log::warn!("could not open the Options panel: {e}");
         }
     }
-    #[cfg(not(target_os = "linux"))]
+    #[cfg(windows)]
+    {
+        let _ = std::thread::Builder::new()
+            .name("lan-mouse-options".into())
+            .spawn(|| {
+                if let Err(e) = show_windows_dialog() {
+                    log::warn!("could not open the Options panel: {e}");
+                }
+            });
+    }
+    #[cfg(not(any(target_os = "linux", windows)))]
     {
         log::info!("the Options panel is not available on this OS yet");
     }
+}
+
+#[cfg(windows)]
+static WINDOWS_DIALOG_OPEN: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+#[cfg(windows)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DialogChoice {
+    Yes,
+    No,
+    Cancel,
+}
+
+#[cfg(windows)]
+fn run_self_command_windows(args: &[&str]) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Ok(exe) = crate::current_exe() else {
+        return false;
+    };
+    std::process::Command::new(exe)
+        .args(args)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(windows)]
+fn read_status_windows() -> Option<OptionsState> {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let exe = crate::current_exe().ok()?;
+    let out = std::process::Command::new(exe)
+        .args(["status", "--json"])
+        .creation_flags(CREATE_NO_WINDOW)
+        .output()
+        .ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut state = parse_status(&String::from_utf8_lossy(&out.stdout))?;
+    state.drag_allowed = state.transfer_mode || crate::extras::persistent_handoff();
+    Some(state)
+}
+
+#[cfg(windows)]
+fn message_box(text: &str) -> Result<DialogChoice, String> {
+    use windows::Win32::UI::WindowsAndMessaging::{
+        IDCANCEL, IDNO, IDYES, MB_ICONINFORMATION, MB_YESNOCANCEL, MessageBoxW,
+    };
+    use windows::core::HSTRING;
+    // SAFETY: plain message box with NUL-terminated HSTRING values and no pointers.
+    let result = unsafe {
+        MessageBoxW(
+            None,
+            &HSTRING::from(text),
+            &HSTRING::from("Lan Mouse Options"),
+            MB_YESNOCANCEL | MB_ICONINFORMATION,
+        )
+    };
+    if result == IDYES {
+        Ok(DialogChoice::Yes)
+    } else if result == IDNO {
+        Ok(DialogChoice::No)
+    } else if result == IDCANCEL {
+        Ok(DialogChoice::Cancel)
+    } else {
+        Err("the Options dialog could not open".into())
+    }
+}
+
+#[cfg(windows)]
+fn windows_options_text(state: &OptionsState) -> String {
+    if !state.mouse_active {
+        return "Lan Mouse is off.\r\n\r\nYes: start Lan Mouse\r\nNo or Cancel: close".to_string();
+    }
+    let game_action = if state.game_mode {
+        "turn OFF"
+    } else {
+        "turn ON"
+    };
+    let transfer_action = if state.transfer_mode {
+        "turn OFF"
+    } else {
+        "turn ON"
+    };
+    format!(
+        "Mouse sharing: on\r\nGame mode: {}\r\nTransfer mode: {}\r\n\r\nYes: {game_action} Game mode\r\nNo: {transfer_action} Transfer mode\r\nCancel: close",
+        if state.game_mode { "ON" } else { "OFF" },
+        if state.transfer_mode { "ON" } else { "OFF" },
+    )
+}
+
+#[cfg(windows)]
+fn show_windows_dialog() -> Result<(), String> {
+    use std::sync::atomic::Ordering;
+    if WINDOWS_DIALOG_OPEN.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+    let result = (|| {
+        loop {
+            let Some(state) = read_status_windows() else {
+                message_box("Lan Mouse is not answering.\r\n\r\nClick Start Lan Mouse first.")?;
+                return Ok(());
+            };
+            match message_box(&windows_options_text(&state))? {
+                DialogChoice::Yes if !state.mouse_active => {
+                    run_self_command_windows(&["handoff", "ensure"]);
+                }
+                DialogChoice::Yes => {
+                    let action = if state.game_mode { "off" } else { "on" };
+                    run_self_command_windows(&["game", action]);
+                }
+                DialogChoice::No if !state.mouse_active => return Ok(()),
+                DialogChoice::No => {
+                    let action = if state.transfer_mode { "off" } else { "on" };
+                    run_self_command_windows(&["extras", action]);
+                }
+                DialogChoice::Cancel => return Ok(()),
+            }
+        }
+    })();
+    WINDOWS_DIALOG_OPEN.store(false, Ordering::SeqCst);
+    result
 }
 
 #[cfg(target_os = "linux")]
@@ -411,7 +557,7 @@ fn show_window() -> Result<(), String> {
         game_text.append(&game_desc);
         let game_switch = gtk::Switch::new();
         game_switch.set_valign(gtk::Align::Center);
-        game_switch.set_tooltip_text(Some("Tap F1 also toggles Game mode."));
+        game_switch.set_tooltip_text(Some("Turn Game mode on or off. Tap F1 opens Options."));
         game_head.append(&game_text);
         game_head.append(&game_switch);
         let game_state = gtk::Label::new(Some("Off"));
@@ -441,7 +587,7 @@ fn show_window() -> Result<(), String> {
         transfer_text.append(&transfer_desc);
         let transfer_switch = gtk::Switch::new();
         transfer_switch.set_valign(gtk::Align::Center);
-        transfer_switch.set_tooltip_text(Some("Hold F1 for 0.65 s also toggles Transfer mode."));
+        transfer_switch.set_tooltip_text(Some("Turn Transfer mode on or off. Off by default."));
         transfer_head.append(&transfer_text);
         transfer_head.append(&transfer_switch);
         let transfer_state = gtk::Label::new(Some("Off"));
@@ -536,7 +682,7 @@ fn show_window() -> Result<(), String> {
 
         let footer_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let foot = gtk::Label::new(Some(
-            "Tap F1: lock mouse  |  Hold F1 0.65 s: Transfer mode  |  Hold F1 1.8 s: Options  |  SUPER + F1: key sheet  |  Esc: close",
+            "Tap F1: Options  |  F1 + drag window: send it (Transfer mode on)  |  SUPER + F1: key sheet  |  Esc: close",
         ));
         foot.add_css_class("opt-hint");
         foot.set_xalign(0.0);
@@ -744,12 +890,12 @@ fn show_window() -> Result<(), String> {
                 } else if state.game_mode {
                     "On. The mouse and keyboard stay on this PC until you turn this off."
                 } else {
-                    "Off. Tap F1 also toggles Game mode."
+                    "Off. Turn on to lock the mouse and keyboard to this PC."
                 });
                 transfer_state.set_text(if state.transfer_mode {
                     "On. Process and file dragging, handoff, messages and phone page are allowed for this session."
                 } else {
-                    "Off. Turn on to drag files or a process/window. Hold F1 for 0.65 s also toggles Transfer mode."
+                    "Off. Turn on to drag files or a process/window. Off by default."
                 });
                 drag_status.set_text(&drag_status_text(&state));
                 drag_detail.set_text(&drag_detail_text(&state));
@@ -813,6 +959,7 @@ mod tests {
             ..Default::default()
         };
         assert!(drag_status_text(&state).contains("Turn on Transfer mode"));
+        assert!(drag_status_text(&state).contains("OFF"));
         state.transfer_mode = true;
         state.drag_allowed = true;
         assert!(drag_status_text(&state).contains("right edge"));

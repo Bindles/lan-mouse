@@ -453,7 +453,7 @@ cat > "$HOME/.local/share/applications/lan-mouse-start.desktop" <<LM_DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Start Lan Mouse
-Comment=Start mouse and keyboard sharing. Tap F1: lock mouse to this PC. Hold F1: Transfer mode. Hold longer: Options.
+Comment=Start mouse and keyboard sharing. Tap F1: Options (game mode and Transfer mode).
 Exec=$HOME/.local/bin/lan-mouse-start
 Icon=input-mouse
 Terminal=false

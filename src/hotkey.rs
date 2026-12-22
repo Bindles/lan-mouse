@@ -1,13 +1,9 @@
 //! Handles the global F1 bindings.
 //!
-//! Tap F1: toggle game mode (lock the mouse and keyboard to this PC).
-//! Hold F1 for 650 ms: toggle the session "extras" switch (Transfer mode).
-//! Hold F1 for 1800 ms: open the Options panel (game mode, transfer mode,
-//! drag process settings). The 650 ms toggle is undone before the panel opens,
-//! so a long hold has no other side effect.
-//! Hold F1 while dragging a window: do not toggle extras or open Options; the
-//! handoff watcher uses the held F1 state only to send a window when extras
-//! are already on.
+//! Tap F1: open the Options panel (game mode, transfer mode, drag settings).
+//! Hold F1 while dragging a window: keep it as a handoff gesture; releasing
+//! F1 after a drag does not open Options. The handoff watcher uses the held
+//! F1 state only to send a window when Transfer mode is on.
 
 use std::fs;
 use std::path::PathBuf;
@@ -16,9 +12,6 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use clap::{Args as ClapArgs, ValueEnum};
 
 use crate::extras::{F1_DOWN_FILE, F1_FIRED_FILE, F1_HELD_FILE};
-
-pub const HOLD_MS: u64 = 650;
-pub const LONG_HOLD_MS: u64 = 1800;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
 pub enum HotkeyPhase {
@@ -33,6 +26,22 @@ pub struct HotkeyArgs {
     /// down or up
     #[arg(value_enum)]
     pub phase: HotkeyPhase,
+}
+
+/// What a released F1 press does: open Options for a simple tap, or nothing
+/// when the press was part of an F1 + drag gesture.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ReleaseAction {
+    None,
+    Options,
+}
+
+pub fn release_action(pressed: bool, gesture: bool, left_down: bool) -> ReleaseAction {
+    if pressed && !gesture && !left_down {
+        ReleaseAction::Options
+    } else {
+        ReleaseAction::None
+    }
 }
 
 fn flag_path(name: &str) -> PathBuf {
@@ -62,20 +71,6 @@ fn nonce() -> String {
     format!("{}-{ms}", std::process::id())
 }
 
-fn hold_flag(token: &str, on: bool) -> String {
-    format!("hold:{token}:{}", if on { "1" } else { "0" })
-}
-
-fn hold_flag_on(fired: &str) -> Option<bool> {
-    let rest = fired.strip_prefix("hold:")?;
-    let (_, value) = rest.rsplit_once(':')?;
-    match value {
-        "1" => Some(true),
-        "0" => Some(false),
-        _ => None,
-    }
-}
-
 fn left_button_down() -> bool {
     #[cfg(windows)]
     {
@@ -91,12 +86,8 @@ fn left_button_down() -> bool {
     }
 }
 
-fn game_tap_message(on: bool) -> &'static str {
-    if on {
-        "Mouse locked to this PC. Tap F1 again to unlock."
-    } else {
-        "Mouse can move between PCs again."
-    }
+fn mark_gesture(token: &str) {
+    write_flag(F1_FIRED_FILE, &format!("gesture:{token}"));
 }
 
 pub async fn run(args: HotkeyArgs) -> Result<(), String> {
@@ -104,9 +95,7 @@ pub async fn run(args: HotkeyArgs) -> Result<(), String> {
         return Err("only F1 has a Lan Mouse hotkey".into());
     }
     match args.phase {
-        HotkeyPhase::Down => {
-            down().await;
-        }
+        HotkeyPhase::Down => down().await,
         HotkeyPhase::Up => up().await,
     }
     Ok(())
@@ -117,64 +106,24 @@ async fn down() {
     write_flag(F1_DOWN_FILE, &token);
     write_flag(F1_HELD_FILE, "1");
     remove_flag(F1_FIRED_FILE);
-
-    tokio::time::sleep(Duration::from_millis(HOLD_MS)).await;
-
-    // A newer press or a release replaced this press.
-    if read_flag(F1_DOWN_FILE).as_deref() != Some(token.as_str()) {
-        return;
-    }
     if left_button_down() {
-        // F1 is held during a window drag: keep it as a handoff gesture and
-        // never toggle extras under the user's hand.
-        write_flag(F1_FIRED_FILE, &format!("gesture:{token}"));
-    } else if read_flag(F1_FIRED_FILE).is_none() {
-        // Medium hold: toggle Transfer mode now. Do not notify yet: the same
-        // press opens Options when F1 stays down, and the toggle is undone.
-        let on = !crate::extras::is_on();
-        write_flag(F1_FIRED_FILE, &hold_flag(&token, on));
-        crate::extras::apply(on);
+        // F1 is held during a window drag. Keep the handoff gesture state so
+        // the release does not open Options under the user's hand.
+        mark_gesture(&token);
     }
 
-    // Keep waiting while F1 is down to catch a long hold (Options).
-    let deadline =
-        tokio::time::Instant::now() + Duration::from_millis(LONG_HOLD_MS.saturating_sub(HOLD_MS));
-    loop {
+    // Keep the held marker alive while F1 is down and notice a window drag
+    // that starts after F1 went down. Clear stale flags if the release binding
+    // never arrives (for example after a compositor reload).
+    for _ in 0..1200 {
+        tokio::time::sleep(Duration::from_millis(50)).await;
         if read_flag(F1_DOWN_FILE).as_deref() != Some(token.as_str())
             || read_flag(F1_HELD_FILE).as_deref() != Some("1")
         {
             return;
         }
-        if tokio::time::Instant::now() >= deadline {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(25)).await;
-    }
-    if let Some(on) = read_flag(F1_FIRED_FILE).as_deref().and_then(hold_flag_on) {
         if left_button_down() {
-            // The hold became an F1 + drag gesture after the toggle. Keep
-            // Transfer mode as it is and tell the handoff watcher it is a drag.
-            crate::extras::notify(
-                "Lan Mouse transfer mode",
-                crate::extras::extras_message(crate::extras::is_on()),
-            );
-            write_flag(F1_FIRED_FILE, &format!("gesture:{token}"));
-        } else {
-            // Long hold: undo the tentative toggle and open Options only.
-            write_flag(F1_FIRED_FILE, &format!("long:{token}"));
-            crate::extras::apply(!on);
-            crate::options::spawn_open();
-        }
-    }
-
-    // Keep the held marker alive while F1 is down, and clear it if the
-    // release binding never arrives (for example after a compositor reload).
-    for _ in 0..60 {
-        tokio::time::sleep(Duration::from_secs(1)).await;
-        if read_flag(F1_HELD_FILE).as_deref() != Some("1")
-            || read_flag(F1_DOWN_FILE).as_deref() != Some(token.as_str())
-        {
-            return;
+            mark_gesture(&token);
         }
     }
     if read_flag(F1_DOWN_FILE).as_deref() == Some(token.as_str()) {
@@ -191,171 +140,78 @@ async fn up() {
     remove_flag(F1_DOWN_FILE);
     remove_flag(F1_FIRED_FILE);
 
-    if let Some(kind) = fired.as_deref() {
-        if kind.starts_with("hold:") {
-            // Medium hold: Transfer mode changed at 650 ms. Tell the user now
-            // that the press ended before the long-hold threshold.
-            crate::extras::notify(
-                "Lan Mouse transfer mode",
-                crate::extras::extras_message(crate::extras::is_on()),
-            );
-        }
-        // A long hold opened Options; a gesture belongs to F1 + drag.
-        return;
-    }
     // Release without a matching press (for example after a config reload).
     if pressed.is_none() {
         return;
     }
-    match crate::game::toggle_state().await {
-        Ok(on) => crate::extras::notify("Lan Mouse", game_tap_message(on)),
-        Err(_) => {
-            crate::extras::notify("Lan Mouse is off", "Click Start Lan Mouse first to use F1.")
-        }
+    let gesture = fired.is_some();
+    if release_action(true, gesture, left_button_down()) == ReleaseAction::Options {
+        crate::options::spawn_open();
     }
 }
 
 // ---------------- Windows global F1 listener ----------------
 // The Windows daemon gets physical F1 events from the input-capture keyboard
-// hook. The callback only sends to a channel; all timing and actions run on
-// this thread.
-
-#[cfg(windows)]
-fn fire_windows_hold(token: &str) -> Option<bool> {
-    if left_button_down() {
-        // F1 is held during a window drag: keep it as a handoff gesture.
-        write_flag(F1_FIRED_FILE, &format!("gesture:{token}"));
-        return None;
-    }
-    let on = !crate::extras::is_on();
-    write_flag(F1_FIRED_FILE, &hold_flag(token, on));
-    let _ = std::thread::Builder::new()
-        .name("lan-mouse-extras".into())
-        .spawn(move || crate::extras::apply(on));
-    Some(on)
-}
-
-#[cfg(windows)]
-fn fire_windows_long_hold(token: &str, on: bool) {
-    if left_button_down() {
-        // The hold became an F1 + drag gesture. Keep Transfer mode as it is.
-        crate::extras::notify(
-            "Lan Mouse transfer mode",
-            crate::extras::extras_message(crate::extras::is_on()),
-        );
-        write_flag(F1_FIRED_FILE, &format!("gesture:{token}"));
-        return;
-    }
-    // Long hold: undo the tentative toggle and open Options only.
-    write_flag(F1_FIRED_FILE, &format!("long:{token}"));
-    crate::extras::apply(!on);
-    crate::options::spawn_open();
-}
-
-#[cfg(windows)]
-fn spawn_windows_tap() {
-    let _ = std::thread::Builder::new()
-        .name("lan-mouse-game".into())
-        .spawn(|| {
-            let result = match tokio::runtime::Builder::new_current_thread()
-                .enable_io()
-                .enable_time()
-                .build()
-            {
-                Ok(rt) => rt.block_on(crate::game::toggle_state()),
-                Err(e) => Err(e.to_string()),
-            };
-            match result {
-                Ok(on) => crate::extras::notify("Lan Mouse", game_tap_message(on)),
-                Err(_) => crate::extras::notify(
-                    "Lan Mouse is off",
-                    "Click Start Lan Mouse first to use F1.",
-                ),
-            }
-        });
-}
+// hook. The callback only sends to a channel; all state changes run on this
+// thread.
 
 #[cfg(windows)]
 fn windows_listener_loop(rx: std::sync::mpsc::Receiver<bool>) {
     use std::sync::mpsc::RecvTimeoutError;
     use std::time::Instant;
 
-    let hold = Duration::from_millis(HOLD_MS);
-    let long = Duration::from_millis(LONG_HOLD_MS);
-    let mut down_at: Option<Instant> = None;
-    // 0 = nothing, 1 = medium hold fired, 2 = F1 + drag gesture, 3 = long hold done
-    let mut fired = 0u8;
-    let mut hold_on = false;
+    let mut down: Option<(String, Instant)> = None;
+    let mut gesture = false;
     loop {
-        match rx.recv_timeout(Duration::from_millis(25)) {
+        match rx.recv_timeout(Duration::from_millis(50)) {
             Ok(true) => {
-                if down_at.is_none() {
-                    down_at = Some(Instant::now());
-                    fired = 0;
-                    hold_on = false;
+                if down.is_none() {
                     let token = nonce();
                     write_flag(F1_DOWN_FILE, &token);
                     write_flag(F1_HELD_FILE, "1");
                     remove_flag(F1_FIRED_FILE);
+                    gesture = left_button_down();
+                    if gesture {
+                        mark_gesture(&token);
+                    }
+                    down = Some((token, Instant::now()));
                 }
             }
             Ok(false) => {
-                if let Some(start) = down_at.take() {
-                    let token = read_flag(F1_DOWN_FILE).unwrap_or_default();
-                    let elapsed = start.elapsed();
-                    if fired == 0 {
-                        if elapsed >= hold {
-                            if let Some(on) = fire_windows_hold(&token) {
-                                if elapsed >= long {
-                                    fire_windows_long_hold(&token, on);
-                                } else {
-                                    crate::extras::notify(
-                                        "Lan Mouse transfer mode",
-                                        crate::extras::extras_message(on),
-                                    );
-                                }
-                            } else {
-                                crate::extras::notify(
-                                    "Lan Mouse transfer mode",
-                                    crate::extras::extras_message(crate::extras::is_on()),
-                                );
-                            }
-                        } else {
-                            spawn_windows_tap();
-                        }
-                    } else if fired == 1 {
-                        if elapsed >= long {
-                            fire_windows_long_hold(&token, hold_on);
-                        } else {
-                            crate::extras::notify(
-                                "Lan Mouse transfer mode",
-                                crate::extras::extras_message(crate::extras::is_on()),
-                            );
-                        }
-                    }
+                if let Some((token, _)) = down.take() {
                     write_flag(F1_HELD_FILE, "0");
                     remove_flag(F1_DOWN_FILE);
+                    let fired = read_flag(F1_FIRED_FILE);
                     remove_flag(F1_FIRED_FILE);
-                    fired = 0;
-                    hold_on = false;
+                    let was_gesture = gesture || fired.is_some();
+                    if release_action(true, was_gesture, left_button_down())
+                        == ReleaseAction::Options
+                    {
+                        crate::options::spawn_open();
+                    }
+                    let _ = token;
+                    gesture = false;
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
-            Err(RecvTimeoutError::Disconnected) => break,
+            Err(RecvTimeoutError::Disconnected) => {
+                write_flag(F1_HELD_FILE, "0");
+                remove_flag(F1_DOWN_FILE);
+                remove_flag(F1_FIRED_FILE);
+                break;
+            }
         }
-        if let Some(start) = down_at {
-            if fired == 0 && start.elapsed() >= hold {
-                let token = read_flag(F1_DOWN_FILE).unwrap_or_default();
-                if let Some(on) = fire_windows_hold(&token) {
-                    fired = 1;
-                    hold_on = on;
-                } else {
-                    fired = 2;
-                }
-            } else if fired == 1 && start.elapsed() >= long {
-                let token = read_flag(F1_DOWN_FILE).unwrap_or_default();
-                fire_windows_long_hold(&token, hold_on);
-                fired = 3;
+        if let Some((token, start)) = down.as_ref() {
+            if !gesture && left_button_down() {
+                gesture = true;
+                mark_gesture(token);
+            }
+            if start.elapsed() >= Duration::from_secs(60) {
+                write_flag(F1_HELD_FILE, "0");
+                remove_flag(F1_DOWN_FILE);
+                remove_flag(F1_FIRED_FILE);
+                down = None;
+                gesture = false;
             }
         }
     }
@@ -380,21 +236,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn tap_message_follows_lock_state() {
-        assert!(game_tap_message(true).contains("locked"));
-        assert!(game_tap_message(false).contains("move between PCs"));
-    }
-
-    #[test]
-    fn long_hold_comes_after_transfer_hold() {
-        const {
-            assert!(HOLD_MS >= 500);
-            assert!(LONG_HOLD_MS > HOLD_MS + 500);
-        }
-        assert_eq!(hold_flag("abc-1", true), "hold:abc-1:1");
-        assert_eq!(hold_flag_on("hold:abc-1:1"), Some(true));
-        assert_eq!(hold_flag_on("hold:abc-1:0"), Some(false));
-        assert_eq!(hold_flag_on("gesture:abc-1"), None);
-        assert_eq!(hold_flag_on("hold:bad"), None);
+    fn tap_opens_options_but_drag_gesture_does_not() {
+        assert_eq!(release_action(true, false, false), ReleaseAction::Options);
+        assert_eq!(release_action(true, true, false), ReleaseAction::None);
+        assert_eq!(release_action(true, false, true), ReleaseAction::None);
+        assert_eq!(release_action(false, false, false), ReleaseAction::None);
     }
 }

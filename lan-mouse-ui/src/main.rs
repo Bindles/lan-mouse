@@ -76,14 +76,14 @@ const ROAD_TASKS: &[RoadTask] = &[
     },
     RoadTask {
         area: "Urgent",
-        title: "F1 tap: lock mouse",
-        detail: "Tap F1 to lock the mouse and keyboard to this PC for games. Tap again to unlock.",
+        title: "F1 tap: Options",
+        detail: "Tap F1 to open Options: lock the mouse to this PC (Game mode) or turn on Transfer mode. Both start off.",
         state: TaskState::Built,
     },
     RoadTask {
         area: "Urgent",
-        title: "F1 hold: rare extras",
-        detail: "Hold F1 to turn file drag, window handoff, desk messages and phone page on or off. Off by default.",
+        title: "Transfer mode: opt-in extras",
+        detail: "File drag, window handoff, desk messages and phone page stay off until you turn on Transfer mode in Options (tap F1).",
         state: TaskState::Built,
     },
     RoadTask {
@@ -101,7 +101,7 @@ const ROAD_TASKS: &[RoadTask] = &[
     RoadTask {
         area: "Next",
         title: "Reboot test on both PCs",
-        detail: "Check Linux login start, manual Windows start, F1 tap and hold, and the mouse link.",
+        detail: "Check Linux login start, manual Windows start, F1 tap opens Options, and the mouse link.",
         state: TaskState::Next,
     },
     RoadTask {

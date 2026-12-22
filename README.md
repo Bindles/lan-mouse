@@ -147,6 +147,19 @@ machine configuration in `C:\ProgramData\lan-mouse`. Install the service
 from an administrator-controlled binary directory. Use `lan-mouse.exe status`
 to query it and `lan-mouse.exe uninstall` to remove it.
 
+### Windows one-click package
+
+Unpack `lan-mouse-windows-x86_64.zip` and double-click `install-windows.cmd` (or
+run `install-windows.ps1` in PowerShell). It needs no repo and no Cargo. It
+installs `C:\Apps\Lan Mouse\lan-mouse.exe` and `lan-mouse-handoff.exe`, starts
+mouse sharing, creates the **Start Lan Mouse** shortcuts on the Desktop and in
+the Start Menu, and adds missing firewall rules for ports 4242 and 4243 (one
+UAC prompt if needed). Use `-NoFirewall` to skip firewall rules. Build the zip
+from a checkout with `scripts/package-windows.sh`. It does not start at login
+and it does not ask for or store credentials: pairing and remote install use
+your current SSH key or WinRM session only. Keyring storage is a later option
+for the user to approve.
+
 ### Start the daemon on Windows (manual)
 
 This build does not start at login on Windows. Click **Start Lan Mouse** on the
@@ -352,18 +365,18 @@ the gtk frontend (see conditional compilation).
 
 ## Safety defaults and keys
 
-- Clipboard sharing is on by default. File transfer, desk messages, the phone page and window handoff are off until you set them `true` in `config.toml` or turn on Transfer mode for this session.
+- Clipboard sharing is on by default. Every other multi-PC feature is opt-in and starts off on a fresh install.
+- **Opt-in switches:** `file_transfer = false` (file copy and file drag), `handoff = false` (process/window drag and window handoff), `messages = false` (desk messages and notes), `phone = false` (phone page). They stay off until you set one `true` in `config.toml`, or turn on **Transfer mode** for this session. Nothing reads, captures or sends files, processes or windows while they are off. Turn on Transfer mode in **Options** (tap **F1**) or with `lan-mouse extras on`; turn it off with `lan-mouse extras off`. The session flag is cleared on logout and on idle shutdown.
 - On Linux, mouse and keyboard sharing start at graphical login. On Windows, Lan Mouse does not start at login: click **Start Lan Mouse** on the Desktop or in the Start Menu. On either PC, **Start Lan Mouse** (or `lan-mouse handoff ensure`) starts or repairs mouse and keyboard sharing by hand.
 - If no peer is seen for 2 hours, Lan Mouse shuts itself off (`idle_shutdown_hours = 2`; set `0` to disable).
-- **Tap F1**: lock the mouse and keyboard to this PC (game mode), for example while playing a game. Tap again to unlock. This works on both PCs while Lan Mouse runs.
-- **Hold F1** for about 0.65 s: turn **Transfer mode** (the session extras switch) on or off. It allows file drag and process/window dragging, desk messages and the phone page for this session. They stay off by default.
-- **Hold F1** for about 1.8 s: open **Options**. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Transfer mode** on or off, change drag process settings (JPEG quality, frames per second, allowed apps), and open Advanced settings, the key sheet or Command Center. A long hold does not change Transfer mode by itself.
+- **Tap F1**: open **Options** on Linux and Windows. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Transfer mode** (file drag, process/window drag, desk messages and the phone page for this session) on or off. On Linux the panel also changes drag process settings (JPEG quality, frames per second, allowed apps) and opens Advanced settings, the key sheet or Command Center. On Windows it is a small native dialog: Yes = Game mode, No = Transfer mode, Cancel = close. A quick tap always opens Options; no hold is needed.
+- **F1 + drag window**: hold F1 and push an allowed window to the facing edge to send it. After a drag, releasing F1 does not open Options. This only works while Transfer mode is on (or `handoff = true`).
 - **SUPER + F1**: open the key sheet (`lan-mouse keys`; use `lan-mouse keys --print` in a terminal).
 - Window handoff starts only with F1 held, only while Transfer mode is on (or `handoff = true`), and only after the other PC answers. A plain edge drag keeps the window on this PC. Windows never sends a dragged window automatically.
 
 ### Options panel (Linux)
 
-Hold **F1** for about 1.8 s to open **Options**. The **Game mode** switch locks the mouse and keyboard to this PC until you turn it off. The **Transfer mode: process and file dragging** switch opts in to file drag and process/window dragging from the same menu. The panel also sets drag JPEG quality and frames per second, and opens Advanced settings, the key sheet and Command Center.
+Tap **F1** to open **Options**. The **Game mode** switch locks the mouse and keyboard to this PC until you turn it off. The **Transfer mode: process and file dragging** switch opts in to file drag and process/window dragging from the same menu; it starts off. The panel also sets drag JPEG quality and frames per second, and opens Advanced settings, the key sheet and Command Center. On Windows, Options is a simple dialog: Yes toggles Game mode, No toggles Transfer mode, Cancel closes.
 
 <img src="dist/screenshot-options-linux.png" alt="Lan Mouse Options panel with Game mode and Transfer mode switches" width="560">
 
@@ -455,8 +468,8 @@ port = 4242
 # share the clipboard (text, rich text, images) with connected devices
 # (defaults to true)
 clipboard = true
-# everything else is opt-in (defaults to false); hold F1 (Transfer mode) or run
-# `lan-mouse extras on` to turn on extras for this session
+# everything else is opt-in (defaults to false); tap F1 and turn on Transfer
+# mode in Options, or run `lan-mouse extras on` for this session
 # send files copied in the file manager to connected devices; once
 # received they are put on the clipboard, ready to paste
 file_transfer = false

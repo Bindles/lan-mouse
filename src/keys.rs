@@ -18,32 +18,22 @@ pub struct KeysArgs {
     pub json: bool,
 }
 
-pub fn key_rows(extras_on: bool, locked: Option<bool>) -> Vec<(&'static str, &'static str)> {
-    let lock_mode = match locked {
-        Some(true) => "Mouse is locked to this PC now.",
-        Some(false) => "Mouse can move between PCs now.",
-        None => "Click Start Lan Mouse first to use the mouse hotkeys.",
-    };
+pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'static str)> {
     let extras_mode = if extras_on {
-        "Transfer mode is ON now. Hold F1 to turn it off."
+        "Transfer mode is ON now. Tap F1 to open Options and turn it off."
     } else {
-        "Turn Transfer mode ON: file drag, desk messages, phone page, drag process/window handoff. Hold again to turn it off."
+        "Tap F1 to open Options, then turn on Transfer mode for file drag, desk messages, phone page and drag process/window handoff. Off by default."
     };
     vec![
-        ("F1 (tap)", lock_mode),
-        ("F1 (hold)", extras_mode),
         (
-            "F1 (long hold)",
-            "Open Options: game mode, transfer mode and drag process settings.",
+            "F1 (tap)",
+            "Open Options: Game mode, Transfer mode and drag process settings.",
         ),
         (
             "F1 + drag window",
             "Send that window to the other PC (only while Transfer mode is on).",
         ),
-        (
-            "Hold F1 at edge + drag files",
-            "Drop files on the other PC (only while Transfer mode is on).",
-        ),
+        ("Hold F1 at edge + drag files", extras_mode),
         ("SUPER + F1", "Open this key sheet."),
         ("SUPER + K", "Open all Omarchy keys."),
         (
@@ -173,11 +163,6 @@ fn show_window(extras_on: bool, locked: Option<bool>) -> Result<(), String> {
             }
         )));
         status.add_css_class("keys-status");
-        status.add_css_class(if extras_on {
-            "keys-status-on"
-        } else {
-            "keys-status-off"
-        });
         status.set_xalign(0.0);
         root.append(&kicker);
         root.append(&title);
@@ -199,7 +184,7 @@ fn show_window(extras_on: bool, locked: Option<bool>) -> Result<(), String> {
             root.append(&row);
         }
         let foot = gtk::Label::new(Some(
-            "Tap F1: lock mouse to this PC  |  Hold F1: Transfer mode on/off  |  Hold F1 longer: Options  |  SUPER + F1: this sheet  |  Esc: close",
+            "Tap F1: Options  |  F1 + drag window: send it (Transfer mode on)  |  SUPER + F1: this sheet  |  Esc: close",
         ));
         foot.add_css_class("keys-foot");
         foot.set_xalign(0.0);
@@ -233,9 +218,10 @@ mod tests {
     #[test]
     fn sheet_lists_f1_and_cheat_sheet_keys() {
         let rows = key_rows(false, Some(false));
-        assert!(rows.iter().any(|(k, _)| *k == "F1 (tap)"));
-        assert!(rows.iter().any(|(k, _)| *k == "F1 (hold)"));
-        assert!(rows.iter().any(|(k, _)| *k == "F1 (long hold)"));
+        let tap = rows.iter().find(|(k, _)| *k == "F1 (tap)").unwrap();
+        assert!(tap.1.contains("Options"));
+        assert!(!rows.iter().any(|(k, _)| *k == "F1 (hold)"));
+        assert!(!rows.iter().any(|(k, _)| *k == "F1 (long hold)"));
         assert!(rows.iter().any(|(k, _)| *k == "SUPER + F1"));
         assert!(keys_text(true, Some(true)).contains("Transfer mode: ON"));
         let json: serde_json::Value = serde_json::from_str(&keys_json(false, None)).unwrap();

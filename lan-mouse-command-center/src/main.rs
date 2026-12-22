@@ -1299,6 +1299,26 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         run_action_with(state, extras_args(on), busy, false);
     }
 
+    fn open_options(state: &Rc<RefCell<State>>) {
+        let lan_exe = state.borrow().lan_exe.clone();
+        let tx = state.borrow().tx.clone();
+        std::thread::spawn(move || {
+            let result = Command::new(&lan_exe).arg("options").spawn();
+            let (ok, message) = match result {
+                Ok(_) => (true, "Options opened.".to_string()),
+                Err(e) => (false, format!("Could not open Options: {e}")),
+            };
+            let _ = tx.send(Msg::ActionDone {
+                title: "lan-mouse options".into(),
+                message,
+                ok,
+                output: String::new(),
+                refresh_scan: false,
+                clear_note: false,
+            });
+        });
+    }
+
     fn start_ensure(state: &Rc<RefCell<State>>) {
         let running = state
             .borrow()
@@ -1738,8 +1758,8 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         let settings_exe = resolve_exe("lan-mouse-ui");
         let (tx, rx) = mpsc::channel::<Msg>();
 
-        // Header
-        let header = gtk::Box::new(gtk::Orientation::Horizontal, 12);
+        // Header: title on top, buttons wrap below so they fit in narrow windows.
+        let header = gtk::Box::new(gtk::Orientation::Vertical, 8);
         let title_box = gtk::Box::new(gtk::Orientation::Vertical, 2);
         title_box.set_hexpand(true);
         let title = gtk::Label::new(Some("Lan Mouse Command Center"));
@@ -1757,16 +1777,17 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
 
         let right = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         right.set_valign(gtk::Align::Center);
+        right.set_halign(gtk::Align::Start);
         let pill = gtk::Label::new(Some("Lan Mouse is off"));
         pill.add_css_class("pill");
         pill.add_css_class("pill-off");
         let game_btn = gtk::Button::with_label(game_mode_label(false));
         game_btn.set_tooltip_text(Some(
-            "Lock the mouse and keyboard to this PC. Tap F1 or click to toggle. Edge switching is off while the mouse is locked.",
+            "Lock the mouse and keyboard to this PC. Click to toggle. Edge switching is off while the mouse is locked.",
         ));
         let extras_btn = gtk::Button::with_label(extras_label(false));
         extras_btn.set_tooltip_text(Some(
-            "Turn Transfer mode on or off for this session: file drag, desk messages, phone page and drag process/window handoff. Hold F1 or click to toggle. Hold F1 longer for Options.",
+            "Turn Transfer mode on or off for this session: file drag, desk messages, phone page and drag process/window handoff. Off by default. Tap F1 for Options.",
         ));
         let keys_btn = gtk::Button::with_label("Keys [Super+F1]");
         keys_btn.set_tooltip_text(Some("Open the Lan Mouse key sheet."));
@@ -2068,14 +2089,14 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
             let st = state.clone();
             note_entry.connect_activate(move |_| start_note_all(&st));
         }
-        // F1 toggles game mode from anywhere in the window.
+        // Tap F1 opens Options from anywhere in the window.
         {
             let st = state.clone();
             let key = gtk::EventControllerKey::new();
             key.set_propagation_phase(gtk::PropagationPhase::Capture);
             key.connect_key_pressed(move |_, keyval, _, _| {
                 if keyval == gdk::Key::F1 {
-                    start_game_mode(&st);
+                    open_options(&st);
                     glib::Propagation::Stop
                 } else {
                     glib::Propagation::Proceed

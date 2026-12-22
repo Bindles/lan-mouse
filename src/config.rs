@@ -83,16 +83,16 @@ struct ConfigToml {
     /// share the clipboard with connected devices (default: true)
     clipboard: Option<bool>,
     /// send files copied to the clipboard to connected devices
-    /// (default: false; set true or hold F1 to turn on extras)
+    /// (default: false; set true or turn on Transfer mode in Options)
     file_transfer: Option<bool>,
     /// window handoff and file drag to the other PC
-    /// (default: false; set true or hold F1 to turn on extras)
+    /// (default: false; set true or turn on Transfer mode in Options)
     handoff: Option<bool>,
     /// desk messages, notes and send/listen bus
-    /// (default: false; set true or hold F1 to turn on extras)
+    /// (default: false; set true or turn on Transfer mode in Options)
     messages: Option<bool>,
     /// phone page web server on LAN port 8787
-    /// (default: false; set true or hold F1 to turn on extras)
+    /// (default: false; set true or turn on Transfer mode in Options)
     phone: Option<bool>,
     /// shut Lan Mouse off after this many hours with no peer (default: 2,
     /// 0 = never)
@@ -188,7 +188,7 @@ pub enum Command {
     Messages(MessagesArgs),
     /// lock the mouse and keyboard to this PC (game mode)
     Game(GameArgs),
-    /// turn extra multi-PC features on or off for this session (hold F1 too)
+    /// turn extra multi-PC features on or off for this session (tap F1 for Options too)
     Extras(ExtrasArgs),
     /// show the Lan Mouse key sheet (F1 and SUPER+F1)
     Keys(KeysArgs),
@@ -680,34 +680,22 @@ impl Config {
 
     /// send files copied to the clipboard to connected devices (default: off)
     pub fn file_transfer_enabled(&self) -> bool {
-        self.config_toml
-            .as_ref()
-            .and_then(|c| c.file_transfer)
-            .unwrap_or(false)
+        enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.file_transfer))
     }
 
     /// window handoff and file drag (default: off)
     pub fn handoff_enabled(&self) -> bool {
-        self.config_toml
-            .as_ref()
-            .and_then(|c| c.handoff)
-            .unwrap_or(false)
+        enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.handoff))
     }
 
     /// desk messages and notes (default: off)
     pub fn messages_enabled(&self) -> bool {
-        self.config_toml
-            .as_ref()
-            .and_then(|c| c.messages)
-            .unwrap_or(false)
+        enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.messages))
     }
 
     /// phone page web server (default: off)
     pub fn phone_enabled(&self) -> bool {
-        self.config_toml
-            .as_ref()
-            .and_then(|c| c.phone)
-            .unwrap_or(false)
+        enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.phone))
     }
 
     /// hours with no peer before Lan Mouse shuts itself off (default: 2,
@@ -831,9 +819,28 @@ impl Config {
     }
 }
 
+fn enabled_by_default_opt(value: Option<bool>) -> bool {
+    value.unwrap_or(false)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn optional_features_default_off() {
+        let defaults = ConfigToml::default();
+        assert_eq!(defaults.file_transfer, None);
+        assert_eq!(defaults.handoff, None);
+        assert_eq!(defaults.messages, None);
+        assert_eq!(defaults.phone, None);
+        assert_eq!(defaults.clipboard, None);
+        assert!(!enabled_by_default_opt(defaults.file_transfer));
+        assert!(!enabled_by_default_opt(defaults.handoff));
+        assert!(!enabled_by_default_opt(defaults.messages));
+        assert!(!enabled_by_default_opt(defaults.phone));
+        assert!(enabled_by_default_opt(Some(true)));
+    }
 
     fn client(host: &str) -> TomlClient {
         TomlClient {

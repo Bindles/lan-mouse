@@ -34,7 +34,7 @@ pub struct StatusReport {
     /// game mode is on: the mouse and keyboard stay on this PC
     #[serde(default)]
     pub game_mode: bool,
-    /// session extras switch (hold F1 or `lan-mouse extras`)
+    /// session extras switch (tap F1 for Options or `lan-mouse extras`)
     #[serde(default)]
     pub extras: bool,
     pub data_link: DataLink,
@@ -384,7 +384,7 @@ fn print_human(r: &StatusReport) {
         if r.extras {
             "on - file drag, messages, phone page and handoff are allowed"
         } else {
-            "off - hold F1 to turn extra features on"
+            "off - tap F1 and turn on Transfer mode in Options"
         }
     );
     println!("PC map (port {})", r.data_link.port);

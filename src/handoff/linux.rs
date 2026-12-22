@@ -2105,7 +2105,7 @@ fn ensure_launcher() {
     let _ = fs::create_dir_all(&apps);
     let desktop = apps.join("lan-mouse-start.desktop");
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Start Lan Mouse\nComment=Start mouse and keyboard sharing. Tap F1: lock mouse to this PC. Hold F1: Transfer mode. Hold longer: Options.\nExec={}\nIcon=input-mouse\nTerminal=false\nCategories=Utility;Network;\nStartupNotify=false\n",
+        "[Desktop Entry]\nType=Application\nName=Start Lan Mouse\nComment=Start mouse and keyboard sharing. Tap F1: Options (game mode and Transfer mode).\nExec={}\nIcon=input-mouse\nTerminal=false\nCategories=Utility;Network;\nStartupNotify=false\n",
         launcher.display()
     );
     if fs::read_to_string(&desktop).ok().as_deref() != Some(text.as_str()) {

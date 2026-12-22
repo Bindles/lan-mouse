@@ -576,7 +576,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
 }
 
 fn handoff_off_message() -> String {
-    "window handoff and file drag are off. Hold F1 to turn on extras, or set handoff = true in config.toml."
+    "window handoff and file drag are off. Tap F1, turn on Transfer mode in Options, or set handoff = true in config.toml."
         .into()
 }
 

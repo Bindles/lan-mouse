@@ -5,9 +5,10 @@
 Clipboard sharing (`clipboard = true`) is the only multi-PC feature enabled by
 default. File transfer, window handoff, desk messages and the phone page are
 opt-in in `config.toml`, or enabled for the current session by the runtime
-extras flag in `$XDG_RUNTIME_DIR/lan-mouse-extras` (Transfer mode: hold F1 for
-0.65 s, use the Options panel from a 1.8 s long hold, or run
-`lan-mouse extras on`). The flag is cleared on logout and on idle shutdown.
+extras flag in `$XDG_RUNTIME_DIR/lan-mouse-extras` (Transfer mode: tap F1 to
+open Options and turn it on, or run `lan-mouse extras on`). A fresh install
+has no flag, so nothing captures files, processes or windows until the user
+turns a switch on. The flag is cleared on logout and on idle shutdown.
 
 Linux starts mouse sharing at graphical login: `lan-mouse.service` is enabled
 by a symlink in `graphical-session.target.wants` and uses `Restart=no`, so an
@@ -24,16 +25,16 @@ F1 works on both PCs while the mouse daemon runs. On Linux the Hyprland
 binding calls `lan-mouse hotkey f1 down|up`. On Windows the mouse daemon
 registers a listener with the input-capture keyboard hook, before input is
 forwarded to another PC; physical F1 events are kept local (injected events
-from the other PC are ignored). Tap toggles game mode through the daemon IPC;
-hold for 650 ms toggles extras (Transfer mode) and starts/stops the handoff
-daemon on Windows (service on Linux). Hold for 1800 ms opens the Options panel
-(`lan-mouse options`, GTK on Linux; not available on Windows yet): the
-tentative 650 ms toggle is undone before the panel opens, so a long hold has no
-other side effect. Options toggles Game mode and Transfer mode, edits the drag
-process JPEG quality and FPS in `handoff.toml` (clamped 20-98 and 1-60,
-restarting the handoff service if it runs) and links to Advanced settings, the
-key sheet and Command Center. Holding F1 during a window drag keeps the drag
-gesture and never opens Options.
+from the other PC are ignored). Tap F1 to open the Options panel (`lan-mouse
+options`: GTK on Linux, a native message dialog on Windows). There is no hold
+gesture for Options or Transfer mode; a quick tap always works. Options
+toggles Game mode and Transfer mode (the session extras flag; changing it
+starts/stops the handoff daemon on Windows or the handoff service on Linux),
+edits the drag process JPEG quality and FPS in `handoff.toml` (clamped 20-98
+and 1-60, restarting the handoff service if it runs) and links to Advanced
+settings, the key sheet and Command Center. Holding F1 during a window drag
+marks an F1 + drag gesture: releasing F1 afterwards does not open Options, and
+the handoff watcher still sees F1 as held.
 
 When no peer answers for `idle_shutdown_hours` (default 2, `0` disables), the
 mouse daemon exits and the handoff watcher exits (and on Windows stops the

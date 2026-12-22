@@ -51,7 +51,7 @@ a temp home. The Windows installer is still open.
   in flight. With 3 PCs, copied files go to every linked PC once.
 - Release hotkey: hold `Ctrl + Shift + Super + Alt` on Linux to lock the mouse back to the local screen. On Windows hold `Ctrl + Shift + Alt + Win` to release Windows input capture; this also tells the other PC to release keys and capture. If Windows input is stuck, tap Left Ctrl twice while control is on Windows to clear a local Ctrl, or press `Ctrl + Alt + Del` (Lan Mouse cannot block it), open Task Manager, and end `lan-mouse.exe` and `lan-mouse-handoff.exe`.
 - Desk map: the simple view shows this PC in the middle and each paired PC on its edge (left, right, top, bottom) with online, paused or offline state. The same edge works for mouse, Ctrl-drag window handoff and file drag. Up to 3 PCs total (this PC plus 2 peers).
-- Linux mouse sharing starts at graphical login. **Start Lan Mouse** in the app launcher restarts it by hand. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode and handoff stay off until you hold F1 or turn them on in Options (hold F1 for 1.8 s).
+- Linux mouse sharing starts at graphical login. **Start Lan Mouse** in the app launcher restarts it by hand. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode and handoff stay off until you tap F1 and turn them on in Options.
 - GPUI settings window + tray icon: shows the local fingerprint, port,
   capture/emulation state, authorized devices, permission requests, screen
   clients (activate/deactivate, rotate position, remove), and add-client
@@ -149,6 +149,27 @@ lan-mouse.exe cli activate <ID>
 lan-mouse.exe cli save-config
 ```
 
+### One-click Windows installer (2026-12-22)
+
+Build the zip from the repo root:
+
+```sh
+scripts/package-windows.sh
+```
+
+This writes `dist/lan-mouse-windows-x86_64.zip` with the new exe,
+`install-windows.ps1` and `install-windows.cmd`. On the Windows PC, unpack it
+and double-click `install-windows.cmd` (or run the `.ps1` in PowerShell). It
+runs `handoff update`, copies the exe to `C:\Apps\Lan Mouse\lan-mouse.exe` and
+`lan-mouse-handoff.exe`, starts mouse sharing, refreshes the **Start Lan Mouse**
+shortcuts (Desktop and Start Menu), and adds only missing firewall rules for
+4242/4243 with one UAC prompt (`-NoFirewall` skips this). Nothing starts at
+login. It does not ask for or store credentials; pairing and remote install
+use the current SSH key or WinRM session only. Keyring storage is a later
+option for the user to approve. The check script
+`scripts/install-windows-check.sh` parses the PowerShell and checks the zip in
+a temp folder. The live run on Windows is pending.
+
 ### Update Windows to a new build
 
 1. Send the new `lan-mouse-windows-x86_64.exe` to Windows with clipboard file
@@ -206,7 +227,7 @@ shortcut or a Task Scheduler task. Set `download_dir` in
 
 ## Window handoff (Linux + Windows)
 
-Turn extras on first (hold **F1** for about 0.65 s, or run `lan-mouse extras
+Turn extras on first (tap **F1** and turn on Transfer mode in Options, or run `lan-mouse extras
 on`). Then hold **F1**, drag an allowed window (for example Freebuff) and push
 it to the screen edge that faces the other PC. Lan Mouse checks that the other
 PC answers before it moves the window, and opens it in a viewer there. Type,
@@ -324,9 +345,9 @@ extras or `handoff = true` is enabled).
 
 You can start or repair mouse sharing at any time by clicking **Start Lan
 Mouse** in the app launcher, or with `lan-mouse handoff ensure`. `ensure` also
-creates or refreshes the launcher and keeps login start enabled. Hold F1 for
-0.65 s (or run `lan-mouse extras on`) to turn on Transfer mode; that starts the
-handoff service too. Hold F1 for 1.8 s to open Options, where you can turn Game
+creates or refreshes the launcher and keeps login start enabled. Tap F1 (or
+run `lan-mouse extras on`) to turn on Transfer mode in Options; that starts the
+handoff service too. Tap F1 to open Options, where you can turn Game
 mode and Transfer mode on or off and change drag process settings.
 
 ```sh
@@ -452,6 +473,11 @@ lan-mouse center --json
 
 ### Command Center app (all PCs and phones)
 
+The header puts the title on top and the status pill and buttons (pill,
+**Lock mouse**, **Transfer**, **Keys [Super+F1]**, **Refresh**, **Start Lan
+Mouse**, **Open Settings**) in a row below, so the buttons fit at 1160-1280
+px without clipping.
+
 Open **Lan Mouse Command Center** from the app launcher, select **Open
 Command Center** in Settings, or run:
 
@@ -469,10 +495,10 @@ known, and the IP, with **Find**, **Copy IP** and **Ping**. **Update all**
 skips phones and **Ping all** includes them. The desk buttons run **Scan
 all**, **Ping all**, **Update all**, **Repair this PC** and **Phone page**.
 The **Desk messages** card at the top sends one message to every linked PC
-and the phone page (see below). The header has **Lock mouse [F1]**, **Transfer
-[hold F1]** and **Keys [Super+F1]** buttons. Tap F1 to lock the mouse and
-keyboard to this PC; hold F1 to turn Transfer mode on/off. Hold F1 for 1.8 s
-to open Options (game mode, transfer mode, drag process settings) (see below).
+and the phone page (see below). The header has **Lock mouse**, **Transfer**
+and **Keys [Super+F1]** buttons. Tap F1 in the window to open Options (game
+mode, transfer mode, drag process settings); the Lock mouse and Transfer
+buttons toggle their switches directly (see below).
 **All devices**
 shows the device count and scan age. The window shows
 **This PC - device manager**, **Network manager** and a **Command runner**
@@ -604,16 +630,19 @@ lan-mouse game status     # add --json for scripts
 
 F1 works on both PCs while Lan Mouse runs: on Linux through the global Hyprland
 binding, and on Windows through the mouse daemon's keyboard hook. Tap F1 to
-toggle lock mouse, hold F1 for about 0.65 s to toggle Transfer mode on/off,
-and on Linux hold F1 for about 1.8 s to open **Options** (`lan-mouse options`,
-a GTK window). Options toggles Game mode (lock the mouse to this PC until you
-turn it off) and Transfer mode, edits drag process JPEG quality and frames per
-second in `handoff.toml`, and opens Advanced settings, the key sheet or
-Command Center. A long hold undoes the 0.65 s Transfer mode toggle first, so it
-only opens Options. The Options panel was live-checked on Linux on 2026-12-21
-(screenshot `dist/screenshot-options-linux.png`); it is not available on
-Windows yet, where `lan-mouse game on|off` and `lan-mouse extras on|off` work
-from a terminal. On Linux **SUPER + F1** opens the Lan Mouse key sheet
+open **Options** on both Linux and Windows (`lan-mouse options`: a GTK window
+on Linux, a native dialog on Windows where Yes = Game mode, No = Transfer
+mode, Cancel = close). There is no hold gesture for Options or Transfer mode;
+a tap always works. Holding F1 while dragging a window marks a gesture so the
+release does not open Options. Linux Options toggles Game mode (lock the mouse
+to this PC until you turn it off) and Transfer mode, edits drag process JPEG
+quality and frames per second in `handoff.toml`, and opens Advanced settings,
+the key sheet or Command Center. Transfer mode and handoff start off by
+default; nothing captures files, processes or windows until Transfer mode is
+on or the matching config key is `true`. The Linux Options panel was last
+live-checked on 2026-12-21 (screenshot
+`dist/screenshot-options-linux.png`); the new tap-to-open build was not live
+checked on either PC yet. On Linux **SUPER + F1** opens the Lan Mouse key sheet
 (`lan-mouse keys`, or `lan-mouse keys --print` in a terminal). While Lan Mouse
 runs, F1 is kept for Lan Mouse and is not sent to games or apps on Windows.
 If the mouse daemon is off, click **Start Lan Mouse** first.

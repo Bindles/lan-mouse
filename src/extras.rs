@@ -2,9 +2,10 @@
 //!
 //! The clipboard stays on by default. Every other multi-PC feature (file
 //! drag/drop, drag process/window handoff, desk messages, phone page) is opt-in
-//! in `config.toml` or turned on for the current session by holding F1 for
-//! 0.65 s, in the Options panel (long F1 hold) or with `lan-mouse extras on`.
-//! The flag lives in `$XDG_RUNTIME_DIR` and disappears on logout or reboot.
+//! in `config.toml` or turned on for the current session in the Options panel
+//! (tap F1) or with `lan-mouse extras on`. The flag lives in
+//! `$XDG_RUNTIME_DIR` and disappears on logout or reboot. A fresh install has
+//! no flag, so every feature except the clipboard starts off.
 
 use std::fs;
 use std::path::PathBuf;
@@ -68,9 +69,14 @@ fn set_flag(on: bool) {
     write_flag(EXTRAS_FILE, on);
 }
 
+/// True when a feature is allowed for these two switches. Kept pure for tests.
+pub fn allowed_with(configured: bool, session_on: bool) -> bool {
+    configured || session_on
+}
+
 /// True when a feature is allowed: opted in by config or turned on by extras.
 pub fn allowed(configured: bool) -> bool {
-    configured || is_on()
+    allowed_with(configured, is_on())
 }
 
 /// True when window handoff / file drag may run.
@@ -229,7 +235,9 @@ mod tests {
     }
 
     #[test]
-    fn allowed_combines_config_and_session_flag() {
-        assert!(allowed(true));
+    fn features_are_off_until_opted_in() {
+        assert!(!allowed_with(false, false));
+        assert!(allowed_with(true, false));
+        assert!(allowed_with(false, true));
     }
 }
