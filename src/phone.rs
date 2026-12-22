@@ -236,6 +236,19 @@ pub fn load_or_create(config_dir: &Path) -> Result<PhoneConfig, String> {
     if changed {
         save(config_dir, &cfg)?;
     }
+    if existed {
+        // Keep the token private even if the file was copied or edited with
+        // loose permissions.
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&path) {
+                if meta.permissions().mode() & 0o077 != 0 {
+                    let _ = fs::set_permissions(&path, fs::Permissions::from_mode(0o600));
+                }
+            }
+        }
+    }
     Ok(cfg)
 }
 
@@ -1032,6 +1045,29 @@ mod tests {
         assert_eq!(first.token.len(), 16);
         let second = load_or_create(&dir).unwrap();
         assert_eq!(first, second);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loose_phone_file_becomes_0600() {
+        let dir = std::env::temp_dir().join(format!(
+            "lan-mouse-phone-perm-test-{}-{}",
+            std::process::id(),
+            generate_token()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = config_path(&dir);
+        fs::write(&path, "port = 8787\ntoken = \"abcd1234\"\n").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            fs::set_permissions(&path, fs::Permissions::from_mode(0o644)).unwrap();
+            let loaded = load_or_create(&dir).unwrap();
+            assert_eq!(loaded.token, "abcd1234");
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
         let _ = fs::remove_dir_all(&dir);
     }
 

@@ -322,8 +322,17 @@ lan-mouse handoff ensure          # restart services if needed
 Pairing Windows stays as before (Linux sits to the right of Windows). The
 Windows PC does not need a client entry for PC3: its mouse, files and handoff
 go through Linux. Run the three-PC checklist in `dist/TEST-RESULTS.md` after
-pairing. PC3 `10.0.0.168` was offline at 20:49 UTC on 2026-12-18, so the live
-config still has only Windows; these steps are ready for when PC3 is online.
+pairing. If PC3 has SSH (Linux) or WinRM/OpenSSH (Windows) open, one command
+can do the copy, firewall, services, pairing and right edge:
+
+```sh
+lan-mouse install-on 10.0.0.168 --edge right --json
+```
+
+Otherwise use the manual steps above. PC3 `10.0.0.168` had no ping reply and
+`lan-mouse discover --json` listed it as `unknown`, `installed: false` on
+2026-12-22; the live config still has only Windows, so these steps are ready
+for when PC3 is online.
 
 ### Files
 
@@ -570,6 +579,8 @@ agent = ""
   the prompt as the last argument and runs it without a shell. Example:
   `agent = "/usr/local/bin/my-agent --flag"`.
 - The file is read again on each send, so changes apply without a restart.
+- Lan Mouse keeps `phone.toml` at mode 0600 and fixes loose permissions when
+  it loads an existing file.
 - Keep the link private: anyone on your Wi-Fi with it can send prompts as
   your user. The page allows 8 sends per minute (prompts or notes), 2000 bytes
   per prompt and 500 characters per note; empty text and wrong tokens are
@@ -604,8 +615,8 @@ lan-mouse messages --limit 10
 ### Game mode: lock the mouse to this PC (CC-06)
 
 Use **Lock mouse** in Command Center or tap **F1**. The header button says
-**Lock mouse: OFF [F1]**. Click it, or tap **F1**. The button turns green and
-says **Lock mouse: ON [F1]**. Tap **F1** again to unlock the mouse.
+**Lock mouse: OFF**. Click it, or tap **F1**. The button turns green and
+says **Lock mouse: ON**. Tap **F1** again to unlock the mouse.
 
 While game mode is on:
 
@@ -661,8 +672,10 @@ Other commands: `lan-mouse extras [on|off|toggle|status] [--json]`,
 2. **One-click setup and manager (card 7).** The manager lists the PCs on
    the network. Pick one PC and click Install: it copies the binary, sets
    autostart and firewall, starts services and pairs both PCs both ways.
-   Fresh PCs use SSH (Linux) or WinRM/SMB (Windows) once; credentials stay in
-   the OS keyring. No new LAN port.
+   Fresh PCs use SSH (Linux) or WinRM (Windows) over an existing admin
+   channel. No credentials are stored: SSH uses the current key/agent
+   (`BatchMode=yes`) and WinRM uses the current PowerShell session. Keyring
+   storage is a later option for the user to approve. No new LAN port.
 3. **Third PC, 3 max (card 8) - built 2026-12-17, needs 3-PC live test.**
    Up to 3 PCs total (self + 2 peers): a 4th is refused in `cli add-client`
    and the daemon, config load warns and keeps the first 2; handoff resolves one
@@ -713,6 +726,12 @@ lan-mouse update-on <pc> [--json]
   Exit 0 on success, 1 on failure.
 - No new LAN port is opened: discovery reuses UDP 4243, pairing uses the
   existing TLS link on TCP 4242.
+- No credentials are asked for or stored. SSH uses the current key/agent
+  with `BatchMode=yes` (no password prompt); WinRM uses the current Windows
+  PowerShell session. Keyring storage is a later option for the user to
+  approve. On this Linux PC, `install-on ASUS-TUF-Z790 --json` and
+  `update-on ASUS-TUF-Z790 --json` stop with one clear WSMan message and
+  change nothing (checked 2026-12-22).
 
 ### Setup window (PC list)
 

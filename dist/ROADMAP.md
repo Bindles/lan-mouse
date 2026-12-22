@@ -35,17 +35,98 @@ to bottom.
 | `[~]` | Drag a process/window to the other PC | Built: hold F1 and drag an allowed window to the facing edge, then **Send back**. Needs a real two-PC drag check. |
 | `[~]` | Drop files on a viewer | Built. Needs a real two-PC check. |
 | `[~]` | Real game session check | Test F1 tap with Fortnite and confirm the mouse stays on this PC. |
-| `[ ]` | Reboot test on both PCs | Nick: confirm Linux starts mouse sharing at login, Windows stays off until **Start Lan Mouse**, and tap F1 opens Options on both PCs. |
+| `[ ]` | Reboot test on both PCs | See **Handoff for Nick** below: confirm Linux starts mouse sharing at login, Windows stays off until **Start Lan Mouse**, and tap F1 opens Options on both PCs after a cold reboot. |
 
 ### P2 - Later (less used, stay opt-in)
 
 | | Task | State |
 |---|---|---|
-| `[~]` | Desk messages and phone page | Built and tested on Linux; 2026-12-22 live loopback check on temp config/port passed (GET 200, wrong token 404, empty/2100-byte 400, Unicode prompt 303 to agent). Real phone over Wi-Fi still needs UFW 8787 open and Nick's phone. |
-| `[~]` | Third PC (3 max) | Core built; live check with PC3 `10.0.0.168` pending. |
-| `[~]` | Remote install and update (`install-on`, `update-on`) | Built; Windows transport limit from Linux; live check pending. |
+| `[~]` | Desk messages and phone page | 2026-12-22 live loopback check on temp config/ports passed: page GET 200 with parsed ids/forms and no external URLs; bare token 200; wrong token/root/traversal 404; PUT 405; favicon 204; seeded feed.json 200 with `no-store`; sent/noted banners; empty/2001-byte prompt 400; empty/501-char note 400; note with no peer gives a clear 500; 8 prompts deliver Unicode intact and the 9th hits 429; `phone.toml` loose mode fixed to 0600 on load. Real phone over Wi-Fi still needs UFW 8787 open and Nick's phone (see **Handoff for Nick**). |
+| `[~]` | Third PC (3 max) | Core built and verified locally with a temp 2-peer config (Windows left + PC3 right give both handoff targets; a 4th client logs the 3-PC warning and keeps first 2). PC3 `10.0.0.168` still has no ping reply and discovery lists it `unknown`, not installed (2026-12-22). Live check with PC3 pending (see **Handoff for Nick**). |
+| `[~]` | Remote install and update (`install-on`, `update-on`) | Built with no stored credentials (SSH keeps key/agent + `BatchMode=yes`; WinRM uses the current session; keyring later only if Nick approves). 2026-12-22 local check from Linux: `install-on`/`update-on ASUS-TUF-Z790 --json` exit 1 with one clear WSMan message and change nothing; fake-transport tests pass. Live remote install/update needs a Windows manager PC or OpenSSH on Windows (see **Handoff for Nick**). |
 | `[~]` | Tiny PC bus for other tools | Built on Linux and Windows; BuffDeck consumer pending. |
-| `[~]` | Settings and Command Center look check | 2026-12-22 headless sway 1280x900 look check with temp HOME: Settings fits and shows the new F1/opt-in text; Command Center header was too wide with the new Lock mouse / Transfer / Keys buttons, fixed with title on top and buttons below, re-captured and checked. Real Hyprland session visual check and human read still open. |
+| `[~]` | Settings and Command Center look check | 2026-12-22 headless sway 1280x900 with temp HOME/daemon/phone enabled: Settings fits with new F1/opt-in text; Command Center shows on state and all header buttons fit after moving buttons below the title; phone dialog screenshot fits 430x660. Real Hyprland session visual check and human read still open. |
+
+## Handoff for Nick (what is left on his PCs)
+
+All work that needs no PC, phone or password is on branch
+`feat/linux-installer` (not pushed). Do these steps in order and mark the
+rows in `dist/TEST-RESULTS.md`. No credentials are stored anywhere: use the
+existing SSH key or WinRM session only; keyring storage is a later option
+for Nick to approve.
+
+### 1. Windows PC `ASUS-TUF-Z790` `10.0.0.184`
+
+1. Copy `dist/lan-mouse-windows-x86_64.zip` to Windows (file share or USB).
+2. Unpack it and run `install-windows.cmd` (or `install-windows.ps1` in
+   PowerShell). Allow the one UAC prompt so ports 4242/4243 are added; use
+   `-NoFirewall` to skip firewall rules.
+3. Check **Start Lan Mouse** is on the Desktop and Start Menu and starts mouse
+   sharing. Check nothing starts at login.
+4. Tap **F1** once: Options must open. **Yes** toggles Game mode (header shows
+   **Lock mouse: ON/OFF**), **No** toggles Transfer mode (header shows
+   **Transfer: ON/OFF**), **Cancel** closes. If Lan Mouse is off, **Yes**
+   starts it.
+5. Hold **F1** and drag an allowed window to the facing edge while Transfer
+   mode is on. Release F1 after the drag: Options must not open.
+6. Confirm the installer asked for no password and stored no credentials.
+
+### 2. Two-PC checks (Linux <-> Windows)
+
+Run from the repo on Linux: `scripts/two-pc-check.sh`; on Windows:
+`scripts/two-pc-check.ps1`. Then fill the human checklist in
+`dist/TEST-RESULTS.md`: edge crossing both ways, keys/wheel/clicks, release
+hotkey, no stuck key, text/image/file clipboard, file names and desktop
+note, F1 + drag window (Transfer mode on), viewer type/click/scroll and
+**Send back**, plain drag keeps the window, mid-session link drop and
+reconnect, and no held key after drop. Row 22/23: run `install-on` and
+`update-on` from a Windows PowerShell with WinRM, or from Linux after turning
+on OpenSSH on Windows; from this Linux PC they stop with the clear WSMan
+message.
+
+### 3. Real phone over Wi-Fi
+
+1. Allow TCP 8787 once: `sudo ufw allow 8787/tcp`, or in Command Center open
+   **Phone page** and select **Allow port 8787** (one password prompt). The
+   dialog must turn green: `Port 8787 is allowed.`
+2. On the phone (same Wi-Fi, no guest isolation), scan the QR code or open
+   the copied link and bookmark it.
+3. Check the page loads (`Your desk`), the **Desk messages** feed shows
+   existing notes, **Send prompt** opens/sends to the Omarchy default agent,
+   and **Quick note to all PCs** shows in Command Center and on the Windows
+   PC. Check a note from the Windows PC appears in the phone feed.
+
+### 4. Third PC `PC3` `10.0.0.168` (right of Linux)
+
+1. Turn PC3 on, join the same LAN, and check from Linux:
+   `ping -c 1 10.0.0.168` and `lan-mouse discover --json` (must show PC3).
+2. Install Lan Mouse on PC3: use the package in `dist/` and follow
+   `dist/SETUP.md` -> **Add a 3rd PC on the right**, or, if PC3 has SSH or
+   WinRM/OpenSSH open, run `lan-mouse install-on 10.0.0.168 --edge right --json`.
+3. Check `lan-mouse handoff config` shows Windows on the left and PC3 on the
+   right, then run the **Three-PC checklist** in `dist/TEST-RESULTS.md`.
+
+### 5. Cold reboot on both PCs
+
+1. Reboot Linux and log in. `systemctl --user is-active lan-mouse.service`
+   must be `active`; `lan-mouse-handoff.service` must stay `inactive` (off
+   until Transfer mode or `handoff = true`).
+2. Reboot Windows and sign in. Mouse sharing must stay off until you click
+   **Start Lan Mouse**; no Run key, Startup folder or Task Scheduler entry.
+3. Start Windows sharing, wait for the link, then check `lan-mouse status
+   --json` shows the peer connected. Tap **F1** on both PCs: Options must open
+   on both.
+4. Confirm Transfer mode is still off after boot on both PCs, file/window
+   drag does nothing while off, and with Transfer mode on the left/right
+   handoff targets still match the edge map.
+5. Mark rows 19/22/23 and FIN-08 in `dist/TEST-RESULTS.md`. Tag 1.0 only on
+   Nick's go.
+
+### 6. Fresh-PC installer check (optional, when a clean PC is free)
+
+Run the Linux tar.gz (`scripts/package-linux.sh`) or Windows zip
+(`scripts/package-windows.sh`) on a fresh PC with no repo or Cargo. Check the
+installed app launches and the README/SETUP steps are clear.
 
 ## Release shape (user goal, 2026-12-17)
 
@@ -138,7 +219,7 @@ real PCs. No new feature work starts before this card is closed.
 | `[x]` | FIN-03 Fix failures | Windows process check fixed (`lan-mouse.exe ... handoff` command line); script passed 12/12. Stuck-input incident 2026-12-18: Linux skips edge grab when link is down or left button/drop tab is active; Linux viewer coalesces frames. Stuck-Ctrl fix 2026-12-18: Windows hook passes key-up for keys pressed before capture, blocks edge capture while Ctrl or left button is held, rescue hotkey and full queue release the peer, capture auto-releases on link loss or no Ack, Windows emulation releases all held keys on leave. Recurrence 21:10 UTC: stale Windows daemon never restarted after the exe was replaced, and Linux services ran a replaced `(deleted)` binary (handoff viewer spawn failed). Added `current_exe()` deleted-binary fallback, Linux `handoff ensure` restart of deleted services, Windows `handoff update` with byte check and build markers, stale-daemon auto-restart, and `EnterGate` duplicate `Enter` guard with unit test. Loopback handoff test passed 2 clean runs. See `dist/TEST-RESULTS.md`. |
 | `[~]` | FIN-04 File drag to the edge | Linux drop tab and progress card built; live 40 MB send at 84.9 MiB/s with progress lines; tab opens only while the left mouse button is held near the facing edge and does not take focus. Real drag-to-edge and Cancel click checks pending. |
 | `[~]` | FIN-05 Drop files on a viewer | GTK viewer drop sends files back to source and opens them; no duplicate paths per drop; partial files removed on cancel. Built; two-PC check pending. |
-| `[~]` | FIN-06 Viewer and settings look check | Linux screenshots taken 2026-12-18: simple view fits at default size, viewer Reconnecting state, borderless progress card. Settings now adds a **Desk map** card and multi-PC hints; UI rebuild `3a413c34...` compiled and installed, look check after the map change pending. Task list synced to ROADMAP.md. Windows viewer screenshot and human look check pending. |
+| `[~]` | FIN-06 Viewer and settings look check | Linux screenshots taken 2026-12-18: simple view fits at default size, viewer Reconnecting state, borderless progress card. Settings now adds a **Desk map** card and multi-PC hints; 2026-12-22 Settings and Command Center headless look check passed (see P2 row); task list synced to ROADMAP.md. Windows viewer screenshot and human look check pending. |
 | `[ ]` | FIN-07 Reconnect and held-key check | Link drop mid-viewer reconnects or restores; no stuck key. Capture now auto-releases on link loss or no Ack (1.5 s); link drop test pending. |
 | `[ ]` | FIN-08 Reboot test and 1.0 tag | Full checklist after cold reboot on both PCs; tag on user go. |
 
@@ -147,14 +228,16 @@ real PCs. No new feature work starts before this card is closed.
 Full detail in `SPEC-V2.md` section 2. Manager lists PCs on the LAN (probe on
 existing UDP 4243 + neighbor table) and sets up a chosen PC in one click: copy
 binary, autostart, firewall, services, pair both ways, edge map. Fresh PC uses
-SSH (Linux) or WinRM/SMB (Windows) with credentials kept in the OS keyring;
-one-time ask. No new LAN port.
+SSH (Linux) or WinRM (Windows) over an existing admin channel. No credentials
+are stored: SSH uses the current key/agent and WinRM uses the current
+PowerShell session; keyring storage is a later option for Nick to approve.
+No new LAN port.
 
 | | Task | Notes |
 |---|---|---|
 | `[x]` | SETUP-01 Discovery probe and CLI | `lan-mouse discover --json`; `lm-discover-1` / `lm-here-1` on UDP 4243; neighbor-table IPs as not installed. Live check finds both PCs after Windows update. |
 | `[x]` | SETUP-02 Public fingerprint in status JSON | `self_fingerprint` field; no secrets. Built and tested; live on Linux and Windows schema 2 status; `dist/status-sample.json` updated. |
-| `[~]` | SETUP-03 Remote install transport | `install-on` / `update-on`: SSH adapter (Linux), WinRM adapter (Windows, needs `pwsh`); idempotent. Built; fake-transport tests pass. Linux limit found 2026-12-18: pwsh 7.7.1 on Linux has no WSMan client, SSH 22 is closed on Windows, SMB 445 needs credentials; clear error added before a WinRM copy when WSMan is missing; real check needs a Windows manager PC or OpenSSH on Windows. |
+| `[~]` | SETUP-03 Remote install transport | `install-on` / `update-on`: SSH adapter (Linux, key/agent only, `BatchMode=yes`), WinRM adapter (Windows, needs `pwsh` with WSMan); idempotent; no stored credentials (keyring later option). 2026-12-22 local Linux check of `install-on`/`update-on ASUS-TUF-Z790 --json`: exit 1 with clear WSMan message, no change. Built; fake-transport tests pass. Linux limit found 2026-12-18: pwsh 7.7.1 on Linux has no WSMan client, SSH 22 is closed on Windows, SMB 445 needs credentials; clear error added before a WinRM copy when WSMan is missing; real check needs a Windows manager PC or OpenSSH on Windows. |
 | `[~]` | SETUP-04 One-click pair from manager | Both configs written, edge set, no fingerprint typed. Built into `install-on`; real two-PC check pending (blocked by SETUP-03 transport limit from Linux). |
 | `[~]` | SETUP-05 Manager PCs view | Simple view lists PCs with state; one button Install / Update; Scan network. Built; UI look check pending. |
 | `[~]` | SETUP-06 Firewall and autostart helper | Install writes systemd units / runs `handoff ensure`; adds missing 4242/4243 rules with `sudo -n` or prints one manual rule; Windows adds private-profile rules. Built; live check pending. |
@@ -172,8 +255,8 @@ Planned desk: Windows `10.0.0.184` (left) - Linux `10.0.0.157` (middle) - PC3 `1
 | `[~]` | PC3-02 Per-edge handoff target | Built: one target per edge (max 2) from client position, old `peer_ip`/`edge` defaults, watcher on all target edges, source name in offers, viewer any authorized peer, Send back to source; unit tests pass. Live check pending. |
 | `[~]` | PC3-03 Three-way clipboard and files | Built: clipboard suppresses echo, copied files go to every linked PC once, received-file note names sender, note/message names sender. Unit tests pass; 3-PC live check pending. |
 | `[x]` | PC3-04 Status schema 2 | Built: schema 2, `peers[]`, `peer`, `handoff.targets[]`, `self_fingerprint`; sample JSON and two-pc-check accept 1 and 2; unit test passes; live schema 2 on Linux and Windows. |
-| `[~]` | PC3-05 Manager map for 3 PCs | Built in `lan-mouse-ui`: **Desk map** card puts this PC in the middle, paired PCs on their edges with online/paused/offline state, and simple hints for up to 3 PCs; remove stays in Advanced. UI build `3a413c34...` compiled and installed 20:49 UTC. Live 3-PC look and remove check pending. |
-| `[ ]` | PC3-06 Three-PC real test | Full checklist in `dist/TEST-RESULTS.md` with PC3 `10.0.0.168` on the right; no synthetic input on Windows. PC3 was offline/not installed at 20:49 UTC. |
+| `[~]` | PC3-05 Manager map for 3 PCs | Built in `lan-mouse-ui`: **Desk map** card puts this PC in the middle, paired PCs on their edges with online/paused/offline state, and simple hints for up to 3 PCs; remove stays in Advanced. Local temp 2-peer config check 2026-12-22 confirms left/right handoff targets and the 3-PC cap warning. Live 3-PC look and remove check pending (see **Handoff for Nick**). |
+| `[ ]` | PC3-06 Three-PC real test | Full checklist in `dist/TEST-RESULTS.md` with PC3 `10.0.0.168` on the right; no synthetic input on Windows. PC3 still had no ping reply and was listed `unknown`, not installed on 2026-12-22; see **Handoff for Nick**. |
 
 ## Card 9 - Tiny PC bus (after card 8)
 
@@ -204,7 +287,7 @@ lan-mouse listen --json [--topic <name>] [--once] [--timeout <sec>]
 
 | `[x]` | CC-05 Finished Command Center and desk message flow | **One flow for all devices:** the daemon appends every sent and received `note` to a mode-0600 feed `~/.local/share/lan-mouse/desk-messages.tsv` (last 100, 2 s dedupe for multi-PC sends). `lan-mouse messages [--json] [--limit N]` reads it. Command Center has a **Desk messages** card at the top: live feed (last 4, newest first, updated every 2 s), one input and **Send** (Enter sends) that sends to every linked PC (`send --to <pc> --topic note -- <text>`) and shows on the phone page too. **Phone page:** title **Your desk**, live **Desk messages** feed (JS polls `/<token>/feed.json` every 1.5 s), prompt box, and **Quick note to all PCs** form (`POST /<token>/note` -> 303 `?noted=1`; max 500 chars; sends to every online linked peer through the CLI). **Finishing touches:** **Allow port 8787** in the Phone page dialog runs `pkexec ufw allow 8787/tcp`, re-checks `/etc/ufw/user.rules` and shows green success; **Copy command** copies the sudo line; Network manager has a **Phone page** status row; **All devices** shows device count, scan age and `Scanning network...`; refresh every 2 s; status refreshes after each action; input clears on success; desktop entry comment updated. **Tests/builds:** 4 desk tests, 12 phone tests (2 new), 14 command-center tests (2 new) and 8 discover tests pass; `cargo fmt --check` clean; `dist/lan-mouse-linux-x86_64` 12,010,632 bytes SHA256 `ff3548df...`; `dist/lan-mouse-command-center` 904,968 bytes SHA256 `a8c0edfe...`; installed copies and desktop entry match. **Live:** phone page `POST /note` -> 303, note sent to linked PC, feed file mode 0600, `lan-mouse messages` showed it; prompt re-check with temp agent delivered `hello from phone :)`; Command Center keyboard send added `Desk feed test from Command Center` to feed; screenshots viewed: `dist/screenshot-command-center-linux.png` (Desk messages, 5 devices, Find, Phone page), `dist/screenshot-phone-page-linux.png` (feed, prompt, quick note), `dist/screenshot-phone-dialog-linux.png` (**Allow port 8787**, **Copy command**, QR, UFW hint). **Not checked:** clicking **Allow port 8787** live (needs the password prompt; UFW still has no TCP 8787 rule), incoming note from the Windows PC into the feed (receive hook uses the same tested helper; send side live), real phone over Wi-Fi. Windows exe unchanged (`09b47cbe...`). |
 
-| `[x]` | CC-06 Game mode: lock the mouse to this PC | Header button **Game mode: OFF [F1]** (green **Game mode: ON [F1]** when on); click it or press **F1** in Command Center; **Tab** then **Return** also works. CLI `lan-mouse game [on|off|toggle|status] [--json]`. Daemon: temporary game mode (not saved); on releases any active capture, removes all edge barriers and refuses each incoming `Enter` with an immediate `Leave`; off restores the barriers. The PC link stays up; `status --json` schema 2 adds `game_mode`; Network manager shows a **Game mode** row. **Tests/builds:** 1 game test, 2 emulation tests, 1 status test and 15 command-center tests pass; `cargo fmt --check` clean; `dist/lan-mouse-linux-x86_64` 12,058,568 bytes SHA256 `c3f152b2...`; `dist/lan-mouse-command-center` 908,080 bytes SHA256 `6ae5127d...`; installed copies match. **Live:** CLI toggle/on/off/status correct; logs show removed 1 edge capture and restored 1 edge capture; Command Center at 1160x880 toggled on with **F1** (green button, activity line), off with **F1**, and on again with **Tab** + **Return**; while on, the Windows peer tried to enter several times and logs show `game mode: refusing control from 10.0.0.184:52649`, then the next Enter was accepted after off. Screenshots viewed: `dist/screenshot-game-mode-linux.png` (on) and `dist/screenshot-command-center-linux.png` (off). **Not checked:** a hand-moved physical mouse crossing the edge while toggling (logs confirm barrier removal and restore; incoming lock was exercised live), a global Hyprland key bind (use `lan-mouse game`; in-window F1 works), Windows rebuild (exe unchanged `09b47cbe...`), a real game session. |
+| `[x]` | CC-06 Game mode: lock the mouse to this PC | Current workflow labels are **Lock mouse: OFF/ON** and **Transfer: OFF/ON** (2026-12-22); the live check text below uses the old labels **Game mode: OFF/ON [F1]**. Click it or press **F1** in Command Center; **Tab** then **Return** also works. CLI `lan-mouse game [on|off|toggle|status] [--json]`. Daemon: temporary game mode (not saved); on releases any active capture, removes all edge barriers and refuses each incoming `Enter` with an immediate `Leave`; off restores the barriers. The PC link stays up; `status --json` schema 2 adds `game_mode`; Network manager shows a **Game mode** row. **Tests/builds:** 1 game test, 2 emulation tests, 1 status test and 15 command-center tests pass; `cargo fmt --check` clean; `dist/lan-mouse-linux-x86_64` 12,058,568 bytes SHA256 `c3f152b2...`; `dist/lan-mouse-command-center` 908,080 bytes SHA256 `6ae5127d...`; installed copies match. **Live:** CLI toggle/on/off/status correct; logs show removed 1 edge capture and restored 1 edge capture; Command Center at 1160x880 toggled on with **F1** (green button, activity line), off with **F1**, and on again with **Tab** + **Return**; while on, the Windows peer tried to enter several times and logs show `game mode: refusing control from 10.0.0.184:52649`, then the next Enter was accepted after off. Screenshots viewed: `dist/screenshot-game-mode-linux.png` (on) and `dist/screenshot-command-center-linux.png` (off). **Not checked:** a hand-moved physical mouse crossing the edge while toggling (logs confirm barrier removal and restore; incoming lock was exercised live), a global Hyprland key bind (use `lan-mouse game`; in-window F1 works), Windows rebuild (exe unchanged `09b47cbe...`), a real game session. |
 
 ## Milestones
 
