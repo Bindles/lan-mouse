@@ -1,11 +1,10 @@
 //! Session "extras" switch, also called Transfer mode.
 //!
-//! The clipboard stays on by default. Every other multi-PC feature (file
-//! drag/drop, drag process/window handoff, desk messages, phone page) is opt-in
-//! in `config.toml` or turned on for the current session in the Options panel
-//! (tap F1) or with `lan-mouse extras on`. The flag lives in
-//! `$XDG_RUNTIME_DIR` and disappears on logout or reboot. A fresh install has
-//! no flag, so every feature except the clipboard starts off.
+//! Clipboard sync, file drag/drop, drag process/window handoff, desk messages
+//! and the phone page are all off by default. They turn on only for the current
+//! session in the Options panel (tap F1) or with `lan-mouse extras on`. Old
+//! `config.toml` values cannot turn them on. The flag lives in
+//! `$XDG_RUNTIME_DIR` and disappears on logout or reboot.
 
 use std::fs;
 use std::path::PathBuf;
@@ -77,25 +76,26 @@ fn set_flag(on: bool) {
 }
 
 /// True when a feature is allowed for these two switches. Kept pure for tests.
-pub fn allowed_with(configured: bool, session_on: bool) -> bool {
-    configured || session_on
+/// An old config value never turns an optional feature on.
+pub fn allowed_with(_configured: bool, session_on: bool) -> bool {
+    session_on
 }
 
-/// True when a feature is allowed: opted in by config or turned on by extras.
+/// True when a feature is allowed: only while Transfer mode is on for this session.
 pub fn allowed(configured: bool) -> bool {
     allowed_with(configured, is_on())
 }
 
 /// True when window handoff / file drag may run.
-pub fn handoff_allowed(config: &crate::config::Config) -> bool {
-    allowed(config.handoff_enabled())
+pub fn handoff_allowed(_config: &crate::config::Config) -> bool {
+    is_on()
 }
 
 pub fn extras_message(on: bool) -> &'static str {
     if on {
-        "Transfer mode on. Process and file drag, desk messages, phone page and window handoff are allowed."
+        "Transfer mode on. Clipboard, file drag, window handoff, desk messages and the phone page are allowed for this session."
     } else {
-        "Transfer mode off. Only mouse sharing and clipboard sharing work."
+        "Transfer mode off. Only mouse and keyboard sharing work."
     }
 }
 
@@ -107,24 +107,37 @@ pub fn extras_json(on: bool) -> String {
     .to_string()
 }
 
-/// Set the session flag and start or stop the handoff service/daemon to match.
+/// Set the session flag, clear stale handoff input markers, and start or stop
+/// the handoff service/daemon and the mouse daemon's sharing tasks to match.
 pub fn apply(on: bool) {
+    clear_input_markers();
     set_flag(on);
     sync_handoff_service(on);
+    reload_mouse_service();
 }
 
-/// Read the default `config.toml` without creating a full `Config` (which
-/// would reopen watchers and parse CLI args again).
-#[cfg(any(target_os = "linux", windows))]
-pub(crate) fn persistent_handoff() -> bool {
-    let Ok(path) = crate::config::default_config_path() else {
-        return false;
-    };
-    fs::read_to_string(path)
-        .ok()
-        .and_then(|text| text.parse::<toml::Value>().ok())
-        .and_then(|value| value.get("handoff").and_then(|v| v.as_bool()))
-        .unwrap_or(false)
+/// Restart the mouse daemon so clipboard/file/message sharing and the phone page
+/// start or stop with the Transfer mode flag.
+fn reload_mouse_service() {
+    if !lan_mouse_ipc::is_service_running() {
+        return;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let _ = Command::new("systemctl")
+            .args(["--user", "restart", "lan-mouse.service"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+    }
+    #[cfg(windows)]
+    {
+        if let Ok(path) = crate::config::default_config_path() {
+            if let Err(e) = crate::handoff::windows::restart_mouse_daemon(&path) {
+                log::warn!("could not restart mouse daemon: {e}");
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -138,7 +151,7 @@ fn handoff_unit_installed() -> bool {
 fn sync_handoff_service(on: bool) {
     #[cfg(target_os = "linux")]
     {
-        if persistent_handoff() || !handoff_unit_installed() {
+        if !handoff_unit_installed() {
             return;
         }
         if on {
@@ -161,9 +174,6 @@ fn sync_handoff_service(on: bool) {
     }
     #[cfg(windows)]
     {
-        if persistent_handoff() {
-            return;
-        }
         let Ok(path) = crate::config::default_config_path() else {
             return;
         };
@@ -233,7 +243,7 @@ mod tests {
     #[test]
     fn message_and_json_follow_state() {
         assert!(extras_message(true).contains("Transfer mode on"));
-        assert!(extras_message(false).contains("Only mouse sharing"));
+        assert!(extras_message(false).contains("Only mouse and keyboard"));
         let on: serde_json::Value = serde_json::from_str(&extras_json(true)).unwrap();
         assert_eq!(on["extras"], true);
         assert_eq!(on["message"], extras_message(true));
@@ -244,7 +254,8 @@ mod tests {
     #[test]
     fn features_are_off_until_opted_in() {
         assert!(!allowed_with(false, false));
-        assert!(allowed_with(true, false));
+        assert!(!allowed_with(true, false));
         assert!(allowed_with(false, true));
+        assert!(allowed_with(true, true));
     }
 }

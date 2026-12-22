@@ -5,12 +5,12 @@
 # Listen port (UDP for input, TCP for clipboard and files).
 port = 4242
 
+# Every optional feature below is off by default. Old true values are ignored:
+# only Transfer mode (tap F1 -> Options, or `lan-mouse extras on`) turns
+# clipboard sync, file transfer, window handoff, messages and the phone page on
+# for the current session. `lan-mouse start` clears it off again.
 # Share clipboard text, rich text and images with connected devices.
-clipboard = true
-
-# Everything except the clipboard is opt-in (default: false).
-# Tap F1 and turn on Transfer mode in Options, or run `lan-mouse extras on`,
-# to turn on extras for this session.
+clipboard = false
 # Copy files on one machine (Ctrl+C in file manager) and paste on the other.
 file_transfer = false
 
@@ -38,8 +38,9 @@ download_dir = "/home/bindles/Downloads/Lan Mouse"
 # download_dir = "C:\\Users\\YOURNAME\\Downloads\\Lan Mouse"
 
 # Hotkey to release the mouse from the remote screen and lock it back to local.
-# Press all keys together.
-release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt" ]
+# Press all keys together: Left Ctrl + Left Shift + Left Meta + Left Alt + Esc.
+# Five keys together cannot fire while playing a game that uses WASD.
+release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "KeyEsc" ]
 
 # Authorized devices: "<peer certificate SHA-256 fingerprint>" = "description"
 [authorized_fingerprints]

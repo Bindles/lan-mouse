@@ -1,7 +1,8 @@
 # example configuration
 
-# configure release bind
-release_bind = [ "KeyA", "KeyS", "KeyD", "KeyF" ]
+# configure release bind: press all keys together to get the pointer back
+# (default: Left Ctrl + Left Shift + Left Meta + Left Alt + Esc)
+release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "KeyEsc" ]
 
 # optional port (defaults to 4242)
 port = 4242

@@ -1294,7 +1294,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         let busy = if on {
             "Turning extras on: file drag, messages, phone page and handoff..."
         } else {
-            "Turning extras off: only mouse and clipboard stay on..."
+            "Turning extras off: only mouse and keyboard stay on..."
         };
         run_action_with(state, extras_args(on), busy, false);
     }

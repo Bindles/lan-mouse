@@ -206,6 +206,11 @@ const HANDOVER_GRACE: Duration = Duration::from_millis(600);
 /// the tab is open; a stale file (watcher stopped) must not block capture.
 const DROP_ARM_MAX_AGE: Duration = Duration::from_millis(1500);
 
+/// How long a left-button-down marker may block pointer capture. The handoff
+/// watcher refreshes `lan-mouse-left` while the button is held; a marker left
+/// behind by a stopped watcher or a lost release must expire by itself.
+const LEFT_ARM_MAX_AGE: Duration = Duration::from_millis(1500);
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum CaptureBlock {
     LeftHeld,
@@ -217,8 +222,9 @@ fn capture_block_for(
     drop_text: &str,
     drop_age: Option<Duration>,
     left_held: bool,
+    left_age: Option<Duration>,
 ) -> Option<CaptureBlock> {
-    if left_held {
+    if left_held && left_age.is_some_and(|age| age <= LEFT_ARM_MAX_AGE) {
         return Some(CaptureBlock::LeftHeld);
     }
     if drop_age.is_some_and(|age| age <= DROP_ARM_MAX_AGE) && drop_text.trim() == pos.to_string() {
@@ -241,11 +247,23 @@ fn state_is_one(name: &str) -> bool {
 fn capture_block_at(pos: Position) -> Option<CaptureBlock> {
     let drop_path = crate::runtime_state_path("lan-mouse-drop");
     let drop_text = std::fs::read_to_string(&drop_path).unwrap_or_default();
-    let drop_age = std::fs::metadata(&drop_path)
+    let drop_age = file_age(&drop_path);
+    let left_path = crate::runtime_state_path("lan-mouse-left");
+    let left_age = file_age(&left_path);
+    capture_block_for(
+        pos,
+        &drop_text,
+        drop_age,
+        state_is_one("lan-mouse-left"),
+        left_age,
+    )
+}
+
+fn file_age(path: &std::path::Path) -> Option<Duration> {
+    std::fs::metadata(path)
         .ok()
         .and_then(|m| m.modified().ok())
-        .and_then(|t| t.elapsed().ok());
-    capture_block_for(pos, &drop_text, drop_age, state_is_one("lan-mouse-left"))
+        .and_then(|t| t.elapsed().ok())
 }
 
 /// upper bound for [`CaptureTask::pending_input`]: a few seconds of mouse
@@ -326,6 +344,13 @@ impl CaptureTask {
         }
 
         let r = self.do_capture_session(&mut capture).await;
+        if self.active_client.is_some() {
+            // The session also ends on cancellation (for example SIGTERM).
+            // Release held keys and the pointer on the peer before leaving.
+            if let Err(e) = self.release_capture(&mut capture).await {
+                log::warn!("releasing capture on shutdown: {e}");
+            }
+        }
 
         // FIXME replace with async drop when stabilized
         capture.terminate().await?;
@@ -741,20 +766,29 @@ mod tests {
     #[test]
     fn capture_block_respects_left_button_and_fresh_drop_edge() {
         let fresh = Some(Duration::from_millis(200));
+        let stale = Some(LEFT_ARM_MAX_AGE + Duration::from_millis(1));
         assert_eq!(
-            capture_block_for(Position::Left, "", None, true),
+            capture_block_for(Position::Left, "", None, true, fresh),
             Some(CaptureBlock::LeftHeld)
         );
         assert_eq!(
-            capture_block_for(Position::Left, "left\n", fresh, false),
-            Some(CaptureBlock::DropTab)
-        );
-        assert_eq!(
-            capture_block_for(Position::Left, "right\n", fresh, false),
+            capture_block_for(Position::Left, "", None, true, stale),
             None
         );
         assert_eq!(
-            capture_block_for(Position::Left, "left\n", None, false),
+            capture_block_for(Position::Left, "", None, true, None),
+            None
+        );
+        assert_eq!(
+            capture_block_for(Position::Left, "left\n", fresh, false, None),
+            Some(CaptureBlock::DropTab)
+        );
+        assert_eq!(
+            capture_block_for(Position::Left, "right\n", fresh, false, None),
+            None
+        );
+        assert_eq!(
+            capture_block_for(Position::Left, "left\n", None, false, None),
             None
         );
         assert_eq!(
@@ -762,7 +796,8 @@ mod tests {
                 Position::Left,
                 "left\n",
                 Some(DROP_ARM_MAX_AGE + Duration::from_millis(1)),
-                false
+                false,
+                fresh
             ),
             None
         );

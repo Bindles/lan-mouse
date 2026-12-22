@@ -2,7 +2,7 @@
 //!
 //! The panel switches **Game mode** (lock the mouse and keyboard to this PC
 //! until turned off) and **Transfer mode** (the session extras switch: file
-//! drag, drag process/window handoff, desk messages and the phone page). It
+//! drag, clipboard sync, drag process/window handoff, desk messages and the phone page). It
 //! also edits the drag process settings (JPEG quality, frames per second) and
 //! links to Advanced settings, the key sheet and Command Center.
 //!
@@ -255,7 +255,7 @@ fn read_status_windows() -> Option<OptionsState> {
         return None;
     }
     let mut state = parse_status(&String::from_utf8_lossy(&out.stdout))?;
-    state.drag_allowed = state.transfer_mode || crate::extras::persistent_handoff();
+    state.drag_allowed = state.transfer_mode;
     Some(state)
 }
 
@@ -372,7 +372,7 @@ fn read_status() -> Option<OptionsState> {
         return None;
     }
     let mut state = parse_status(&String::from_utf8_lossy(&out.stdout))?;
-    state.drag_allowed = state.transfer_mode || crate::extras::persistent_handoff();
+    state.drag_allowed = state.transfer_mode;
     Some(state)
 }
 
@@ -574,11 +574,11 @@ fn show_window() -> Result<(), String> {
         let transfer_head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let transfer_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         transfer_text.set_hexpand(true);
-        let transfer_title = gtk::Label::new(Some("Transfer mode: process and file dragging"));
+        let transfer_title = gtk::Label::new(Some("Transfer mode: clipboard, files, handoff and phone"));
         transfer_title.add_css_class("opt-card-title");
         transfer_title.set_xalign(0.0);
         let transfer_desc = gtk::Label::new(Some(
-            "Turn on to allow file drag, drag a process or window, desk messages and the phone page for this session.",
+            "Turn on to allow clipboard sync, file drag, window handoff, desk messages and the phone page for this session. Off by default.",
         ));
         transfer_desc.add_css_class("opt-desc");
         transfer_desc.set_xalign(0.0);
@@ -893,9 +893,9 @@ fn show_window() -> Result<(), String> {
                     "Off. Turn on to lock the mouse and keyboard to this PC."
                 });
                 transfer_state.set_text(if state.transfer_mode {
-                    "On. Process and file dragging, handoff, messages and phone page are allowed for this session."
+                    "On. Clipboard sync, file drag, window handoff, messages and the phone page are allowed for this session."
                 } else {
-                    "Off. Turn on to drag files or a process/window. Off by default."
+                    "Off. Clipboard sync, files, window handoff, messages and the phone page stay off. Turn on to use them for this session."
                 });
                 drag_status.set_text(&drag_status_text(&state));
                 drag_detail.set_text(&drag_detail_text(&state));

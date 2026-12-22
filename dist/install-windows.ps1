@@ -36,6 +36,14 @@ if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $InstallExe -PathType L
   Write-Host 'ERROR: Lan Mouse install failed. Close running Lan Mouse windows and try again.'
   exit 1
 }
+# Basic mode is forced on: stop any old window handoff process and restart the
+# mouse daemon with Transfer mode off even if an old config enabled extras.
+Get-Process lan-mouse-handoff -ErrorAction SilentlyContinue | Stop-Process -Force
+& $InstallExe start
+if ($LASTEXITCODE -ne 0) {
+  Write-Host 'ERROR: Lan Mouse basic start failed after install.'
+  exit 1
+}
 
 function Test-Admin {
   $identity = [Security.Principal.WindowsIdentity]::GetCurrent()

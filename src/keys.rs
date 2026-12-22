@@ -22,7 +22,7 @@ pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'
     let extras_mode = if extras_on {
         "Transfer mode is ON now. Tap F1 to open Options and turn it off."
     } else {
-        "Tap F1 to open Options, then turn on Transfer mode for file drag, desk messages, phone page and drag process/window handoff. Off by default."
+        "Tap F1 to open Options, then turn on Transfer mode for clipboard sync, file drag, desk messages, phone page and window handoff. Off by default."
     };
     vec![
         (

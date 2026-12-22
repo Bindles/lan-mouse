@@ -21,7 +21,7 @@ row() {
   esac
 }
 
-# Handoff and discovery on UDP 4243 are opt-in (Transfer mode or handoff = true).
+# Handoff and discovery on UDP 4243 are opt-in (Transfer mode only, off by default).
 EXTRAS_WANTED=false
 if [ -f "$HOME/.config/lan-mouse/config.toml" ]; then
   if grep -Eq '^[[:space:]]*handoff[[:space:]]*=[[:space:]]*true' "$HOME/.config/lan-mouse/config.toml" 2>/dev/null; then

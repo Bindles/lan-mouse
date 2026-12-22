@@ -504,7 +504,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
                 &cfg,
                 &config_path,
                 targets,
-                config.handoff_enabled(),
+                false,
                 config.port(),
                 config.idle_shutdown_hours(),
             );
@@ -557,7 +557,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
                 &cfg,
                 &config_path,
                 targets,
-                config.handoff_enabled(),
+                false,
                 config.port(),
                 config.idle_shutdown_hours(),
             );
@@ -576,7 +576,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
 }
 
 fn handoff_off_message() -> String {
-    "window handoff and file drag are off. Tap F1, turn on Transfer mode in Options, or set handoff = true in config.toml."
+    "window handoff and file drag are off. Tap F1 and turn on Transfer mode in Options for this session."
         .into()
 }
 

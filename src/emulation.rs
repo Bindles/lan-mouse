@@ -199,7 +199,7 @@ fn decide_enter(
 
 impl ListenTask {
     async fn run(mut self) {
-        let mut interval = tokio::time::interval(Duration::from_secs(5));
+        let mut interval = tokio::time::interval(Duration::from_secs(1));
         let mut last_response = HashMap::new();
         let mut rejected_connections = HashMap::new();
         loop {
@@ -317,17 +317,21 @@ impl ListenTask {
                     EmulationRequest::Terminate => break,
                 },
                 _ = interval.tick() => {
-                    last_response.retain(|&addr,instant| {
-                        if instant.elapsed() > Duration::from_secs(1) {
-                            log::warn!("releasing keys: {addr} not responding!");
-                            self.enter_gate.leave(addr);
-                            self.emulation_proxy.remove(addr);
-                            self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
-                            false
-                        } else {
-                            true
-                        }
-                    });
+                    let stale: Vec<SocketAddr> = last_response
+                        .iter()
+                        .filter(|(_, instant)| instant.elapsed() > Duration::from_secs(2))
+                        .map(|(&addr, _)| addr)
+                        .collect();
+                    for addr in stale {
+                        last_response.remove(&addr);
+                        log::warn!("releasing keys: {addr} not responding!");
+                        self.enter_gate.leave(addr);
+                        self.emulation_proxy.remove(addr);
+                        // Tell the source to release its capture and held keys
+                        // instead of waiting for its own heartbeat timeout.
+                        self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                        self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
+                    }
                 }
             }
         }

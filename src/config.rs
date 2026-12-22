@@ -27,7 +27,7 @@ use lan_mouse_ipc::{DEFAULT_PORT, MAX_PEERS, Position};
 
 use input_event::scancode::{
     self,
-    Linux::{KeyLeftAlt, KeyLeftCtrl, KeyLeftMeta, KeyLeftShift},
+    Linux::{KeyEsc, KeyLeftAlt, KeyLeftCtrl, KeyLeftMeta, KeyLeftShift},
 };
 
 use shadow_rs::shadow;
@@ -80,7 +80,8 @@ struct ConfigToml {
     cert_path: Option<PathBuf>,
     clients: Option<Vec<TomlClient>>,
     authorized_fingerprints: Option<HashMap<String, String>>,
-    /// share the clipboard with connected devices (default: true)
+    /// share the clipboard with connected devices (default: false; off even
+    /// when true in an old config unless Transfer mode is on)
     clipboard: Option<bool>,
     /// send files copied to the clipboard to connected devices
     /// (default: false; set true or turn on Transfer mode in Options)
@@ -520,8 +521,10 @@ pub enum ConfigError {
     Watcher(#[from] notify::Error),
 }
 
-const DEFAULT_RELEASE_KEYS: [scancode::Linux; 4] =
-    [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt];
+// Five keys together (including Esc) so the chord cannot fire while playing
+// a game that uses WASD or other common key combinations.
+const DEFAULT_RELEASE_KEYS: [scancode::Linux; 5] =
+    [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt, KeyEsc];
 
 impl Config {
     pub fn new() -> Result<Self, ConfigError> {
@@ -672,12 +675,9 @@ impl Config {
             .collect()
     }
 
-    /// share the clipboard with connected devices
+    /// share the clipboard with connected devices (default: off)
     pub fn clipboard_enabled(&self) -> bool {
-        self.config_toml
-            .as_ref()
-            .and_then(|c| c.clipboard)
-            .unwrap_or(true)
+        enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.clipboard))
     }
 
     /// send files copied to the clipboard to connected devices (default: off)
@@ -837,6 +837,7 @@ mod tests {
         assert_eq!(defaults.messages, None);
         assert_eq!(defaults.phone, None);
         assert_eq!(defaults.clipboard, None);
+        assert!(!enabled_by_default_opt(defaults.clipboard));
         assert!(!enabled_by_default_opt(defaults.file_transfer));
         assert!(!enabled_by_default_opt(defaults.handoff));
         assert!(!enabled_by_default_opt(defaults.messages));

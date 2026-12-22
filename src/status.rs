@@ -160,7 +160,7 @@ async fn collect(config: &Config) -> StatusReport {
         .map(|t| t.edge.clone())
         .unwrap_or_else(|| handoff::resolve_edge(config, &handoff_cfg));
     let extras_on = crate::extras::is_on();
-    let clipboard = config.clipboard_enabled();
+    let clipboard = crate::extras::allowed(config.clipboard_enabled());
     let files = crate::extras::allowed(config.file_transfer_enabled());
 
     StatusReport {

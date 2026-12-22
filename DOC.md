@@ -2,24 +2,26 @@
 
 ## Safety defaults
 
-Clipboard sharing (`clipboard = true`) is the only multi-PC feature enabled by
-default. File transfer, window handoff, desk messages and the phone page are
-opt-in in `config.toml`, or enabled for the current session by the runtime
-extras flag in `$XDG_RUNTIME_DIR/lan-mouse-extras` (Transfer mode: tap F1 to
-open Options and turn it on, or run `lan-mouse extras on`). A fresh install
-has no flag, so nothing captures files, processes or windows until the user
-turns a switch on. The flag is cleared on logout and on idle shutdown.
+All optional multi-PC features are off by default: clipboard sync, files,
+window handoff, messages, phone page, Transfer mode and Game mode. Old `true`
+values in `config.toml` are ignored; only Transfer mode for this session turns
+extras on. They turn on only for the current session by the runtime extras flag in
+`$XDG_RUNTIME_DIR/lan-mouse-extras` (Transfer mode: tap F1 to open Options and
+turn it on, or run `lan-mouse extras on`). A fresh install has no flag, so
+nothing syncs the clipboard, captures files, processes or windows, or opens the
+phone page until the user turns Transfer mode on. The flag is cleared on logout
+and on idle shutdown.
 
 Linux starts mouse sharing at graphical login: `lan-mouse.service` is enabled
-by a symlink in `graphical-session.target.wants` and uses `Restart=no`, so an
-idle shutdown stays off until the next login or until the user clicks **Start
-Lan Mouse**. The handoff unit has no install target and never starts at login;
-it starts only while extras or `handoff = true` is set. Windows does not start
+by a symlink in `graphical-session.target.wants` and uses `Restart=on-failure`
+with a 2 s delay, so a crash recovers by itself while an idle shutdown stays
+off until the next login or until the user clicks **Start Lan Mouse**. The handoff unit has no install target and never starts at login;
+it starts only while Transfer mode is on for this session. Windows does not start
 at login: no Run-key entry and no Startup shortcut. `lan-mouse handoff ensure`
 starts the mouse daemon, creates or refreshes the clickable **Start Lan Mouse**
 launcher (Linux desktop entry; Windows Desktop and Start Menu shortcut), keeps
 Linux login start enabled, and only starts the handoff service/daemon when
-extras or `handoff = true` is set.
+Transfer mode is on for this session.
 
 F1 works on both PCs while the mouse daemon runs. On Linux the Hyprland
 binding calls `lan-mouse hotkey f1 down|up`. On Windows the mouse daemon
@@ -29,16 +31,19 @@ from the other PC are ignored). Tap F1 to open the Options panel (`lan-mouse
 options`: GTK on Linux, a native message dialog on Windows). There is no hold
 gesture for Options or Transfer mode; a quick tap always works. Options
 toggles Game mode and Transfer mode (the session extras flag; changing it
-starts/stops the handoff daemon on Windows or the handoff service on Linux),
+starts/stops the handoff daemon on Windows or the handoff service on Linux and
+restarts the mouse daemon so clipboard, file, message and phone sharing match),
 edits the drag process JPEG quality and FPS in `handoff.toml` (clamped 20-98
 and 1-60, restarting the handoff service if it runs) and links to Advanced
 settings, the key sheet and Command Center. Holding F1 during a window drag
 marks an F1 + drag gesture: releasing F1 afterwards does not open Options, and
 the handoff watcher still sees F1 as held.
 
-When no peer answers for `idle_shutdown_hours` (default 2, `0` disables), the
+When no peer answers for `idle_shutdown_hours` (default 0, disabled), the
 mouse daemon exits and the handoff watcher exits (and on Windows stops the
-mouse daemon). `lan-mouse daemon` checks connected clients and incoming
+mouse daemon). On SIGTERM (systemd stop or restart) the daemon runs the same
+cleanup as Ctrl+C: it drops any active capture, sends key releases and `Leave`
+to the peer, and clears the capture marker. `lan-mouse daemon` checks connected clients and incoming
 connections every 30 s; the handoff watcher checks the peer offer port and
 mouse TCP port every 30 s.
 

@@ -42,6 +42,8 @@ checks = [
     d.get("extras") is False,
     d.get("game_mode") is False,
     d.get("handoff", {}).get("active") is False,
+    d.get("transfer", {}).get("enabled") is False,
+    d.get("transfer", {}).get("clipboard") is False,
     d.get("transfer", {}).get("files") is False,
 ]
 sys.exit(0 if all(checks) else 1)
@@ -69,7 +71,7 @@ else
   bad "window handoff service is running: $handoff_state"
 fi
 
-if pgrep -f 'lan-mouse[^ ]*-handoff' >/dev/null 2>&1; then
+if ps -eo comm=,args= | awk '$1 ~ /^lan-mouse/ && $0 ~ /handoff/ { found = 1 } END { exit !found }'; then
   bad "a lan-mouse handoff process is still running"
 else
   ok "no handoff process is running"
@@ -105,6 +107,22 @@ if ss -lun 2>/dev/null | grep -q ':4242 '; then
   ok "UDP 4242 is listening"
 else
   bad "UDP 4242 is not listening"
+fi
+
+if ss -ltn 2>/dev/null | grep -q ':4242 '; then
+  bad "TCP 4242 share link is listening (clipboard/files should be off)"
+else
+  ok "TCP 4242 share link is stopped (clipboard/files off)"
+fi
+if ss -ltn 2>/dev/null | grep -q ':8787 '; then
+  bad "phone page port 8787 is listening"
+else
+  ok "phone page is stopped (port 8787 closed)"
+fi
+if ss -lun 2>/dev/null | grep -q ':4243 '; then
+  bad "UDP 4243 handoff offers are listening"
+else
+  ok "window handoff offers are stopped (UDP 4243 closed)"
 fi
 
 echo "== idle check (3 s) =="

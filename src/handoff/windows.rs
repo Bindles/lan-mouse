@@ -1836,6 +1836,20 @@ fn read_handoff_cfg(config_path: &Path) -> HandoffConfig {
     HandoffConfig::default()
 }
 
+/// Restart only the mouse daemon so Transfer mode sharing tasks apply.
+pub fn restart_mouse_daemon(config_path: &Path) -> Result<(), String> {
+    kill_processes_named(&["lan-mouse.exe", "lan-mouse-windows-x86_64.exe"]);
+    wait_until(|| !mouse_listening(), Duration::from_secs(2));
+    if mouse_listening() {
+        return Err("old mouse daemon did not stop".into());
+    }
+    start_mouse_daemon(config_path);
+    if !wait_until(mouse_listening, Duration::from_secs(5)) {
+        return Err("mouse daemon did not start".into());
+    }
+    Ok(())
+}
+
 /// Start or stop only the handoff daemon for the extras switch (Transfer mode).
 /// The mouse daemon stays up either way.
 pub fn sync_handoff_daemon(config_path: &Path, on: bool) -> Result<(), String> {
@@ -1940,9 +1954,11 @@ fn ensure_launcher() {
     }
 }
 
-/// Basic start: stop window handoff, restart a fresh mouse daemon only.
+/// Basic start: stop window handoff, clear Transfer mode, restart a fresh
+/// mouse daemon only. Old config values cannot turn extras on.
 pub fn start_basic(config: &crate::config::Config) -> Result<(), String> {
     let config_path = config.config_path().to_path_buf();
+    crate::extras::clear();
     unregister_autostart();
     ensure_launcher();
     kill_processes_named(&["lan-mouse-handoff.exe"]);

@@ -2115,7 +2115,7 @@ fn ensure_launcher() {
 
 /// Enable the Linux mouse service for the graphical login session. Windows
 /// stays manual. The handoff unit is never enabled: it starts only while
-/// extras or `handoff = true` is on.
+/// Transfer mode is on for this session.
 fn ensure_login_start() {
     let Some(home) = std::env::var_os("HOME").map(PathBuf::from) else {
         return;
@@ -2148,8 +2148,10 @@ fn ensure_login_start() {
         .output();
 }
 
-/// Basic start: enable login start, stop window handoff, restart mouse sharing.
+/// Basic start: enable login start, stop window handoff, clear Transfer mode,
+/// restart mouse sharing. Old config values cannot turn extras on.
 pub fn start_basic(_config: &crate::config::Config) -> Result<(), String> {
+    crate::extras::clear();
     ensure_launcher();
     ensure_login_start();
     let _ = Command::new("systemctl")
@@ -2337,6 +2339,7 @@ pub fn watch(
     install_input_hook(&left_path);
     let mut last_input_hook = Instant::now();
     let mut last_left_reset = Instant::now() - Duration::from_secs(2);
+    let mut last_left_touch = Instant::now() - Duration::from_secs(2);
     let mut moved_at: HashMap<String, (i32, i32, Instant)> = HashMap::new();
     let mut triggered: HashSet<String> = HashSet::new();
     let mut cooldown_until = Instant::now() - Duration::from_secs(1);
@@ -2416,6 +2419,15 @@ pub fn watch(
         let bounds = (mx, my, mw, mh);
         let captured = state_marked(&capture_path);
         let left_down = state_marked(&left_path);
+        if left_down && !captured && last_left_touch.elapsed() >= Duration::from_millis(300) {
+            last_left_touch = Instant::now();
+            // Keep the left-button block fresh while the watcher runs. A
+            // stopped watcher stops refreshing it, so the mouse daemon lets
+            // the marker expire instead of blocking screen edges forever.
+            if let Ok(file) = fs::File::options().write(true).open(&left_path) {
+                let _ = file.set_modified(std::time::SystemTime::now());
+            }
+        }
         if captured && left_down && last_left_reset.elapsed() >= Duration::from_secs(2) {
             last_left_reset = Instant::now();
             reset_left_hook();

@@ -43,6 +43,13 @@ enum LanMouseError {
 }
 
 fn main() {
+    // A closed stdout pipe (for example `lan-mouse status | head`) must end the
+    // process normally instead of panicking; release builds use panic = "abort".
+    #[cfg(unix)]
+    unsafe {
+        let _ = libc::signal(libc::SIGPIPE, libc::SIG_DFL);
+    }
+
     // init logging
     let env = Env::default().filter_or(
         "LAN_MOUSE_LOG_LEVEL",
@@ -233,7 +240,6 @@ async fn run_status(config: Config, args: config::StatusArgs) -> Result<(), io::
 async fn run_service(config: Config) -> Result<(), ServiceError> {
     let release_bind = config.release_bind();
     let config_path = config.config_path().to_owned();
-    let phone_enabled = config.phone_enabled();
     #[cfg(windows)]
     lan_mouse::handoff::windows::write_daemon_marker(&config_path);
     let mut service = Service::new(config).await?;
@@ -241,8 +247,10 @@ async fn run_service(config: Config) -> Result<(), ServiceError> {
     if let Err(e) = lan_mouse::hotkey::start_windows_listener() {
         log::warn!("could not start the Windows F1 listener: {e}");
     }
-    if let Some(dir) = config_path.parent() {
-        lan_mouse::phone::spawn_server(dir, phone_enabled);
+    if lan_mouse::extras::is_on() {
+        if let Some(dir) = config_path.parent() {
+            lan_mouse::phone::spawn_server(dir, false);
+        }
     }
     log::info!("using config: {config_path:?}");
     log::info!("Press {release_bind:?} to release the mouse");

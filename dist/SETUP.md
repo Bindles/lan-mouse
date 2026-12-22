@@ -20,7 +20,9 @@ and runs `lan-mouse start` (basic mouse and keyboard sharing only). If UFW is ac
 4242/4243 rules with `sudo -n`; it never asks for a password. Use
 `--no-start` to write files only. It needs no repo and no Cargo. The check
 script `scripts/install-linux-check.sh` covers the install and package path in
-a temp home. The Windows installer is still open.
+a temp home. The Windows installer is the other half of the package:
+`dist/lan-mouse-windows-x86_64.zip` holds `install-windows.cmd` and
+`install-windows.ps1`.
 
 ## Files
 
@@ -50,7 +52,7 @@ a temp home. The Windows installer is still open.
   spaces and non-English letters work. Linux shows a desktop note when files
   arrive and names the sender. Copy of one batch cancels an older batch still
   in flight. With 3 PCs, copied files go to every linked PC once.
-- Release hotkey: hold `Ctrl + Shift + Super + Alt` on Linux to lock the mouse back to the local screen. On Windows hold `Ctrl + Shift + Alt + Win` to release Windows input capture; this also tells the other PC to release keys and capture. If Windows input is stuck, tap Left Ctrl twice while control is on Windows to clear a local Ctrl, or press `Ctrl + Alt + Del` (Lan Mouse cannot block it), open Task Manager, and end `lan-mouse.exe` and `lan-mouse-handoff.exe`.
+- Release hotkey: press all five keys together, `Left Ctrl + Left Shift + Left Super + Left Alt + Esc`, on Linux to lock the mouse back to the local screen. On Windows press `Left Ctrl + Left Shift + Left Alt + Left Win + Esc` to release Windows input capture; this also tells the other PC to release keys and capture. In `config.toml` on both PCs set `release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "KeyEsc" ]`. Five keys together cannot fire while playing a game that uses WASD. If Windows input is stuck, tap Left Ctrl twice while control is on Windows to clear a local Ctrl, or press `Ctrl + Alt + Del` (Lan Mouse cannot block it), open Task Manager, and end `lan-mouse.exe` and `lan-mouse-handoff.exe`.
 - Desk map: the simple view shows this PC in the middle and each paired PC on its edge (left, right, top, bottom) with online, paused or offline state. The same edge works for mouse, Ctrl-drag window handoff and file drag. Up to 3 PCs total (this PC plus 2 peers).
 - Linux mouse sharing starts at graphical login and restarts after a crash (`Restart=on-failure`). **Start Lan Mouse** or `lan-mouse start` resets to basics: clears Transfer mode, stops window handoff and restarts mouse sharing. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode and handoff stay off until you tap F1 and turn them on in Options.
 - GPUI settings window + tray icon: shows the local fingerprint, port,
@@ -344,16 +346,17 @@ for when PC3 is online.
 ### Linux
 
 `lan-mouse.service` is enabled for the graphical login session, so mouse,
-keyboard and clipboard sharing start at login. `lan-mouse-handoff.service`
-stays disabled and starts only while extras or `handoff = true` is on.
+keyboard sharing start at login. `lan-mouse-handoff.service` stays disabled and
+starts only while Transfer mode is on for this session. Clipboard sync, file
+transfer, window handoff, messages, phone page, Transfer mode and Game mode are
+all off by default; old `config.toml` true values are ignored.
 The mouse unit uses `Restart=on-failure` and `RestartSec=2`, so a crash or
 dropped link recovers by itself. It does not shut itself off when idle
 (`idle_shutdown_hours = 0`). The handoff unit stays `Restart=no` and is never
 enabled at login.
 
-- `lan-mouse.service`: mouse, keyboard and clipboard sharing (starts at login).
-- `lan-mouse-handoff.service`: handoff receiver and edge watcher (only while
-extras or `handoff = true` is enabled).
+- `lan-mouse.service`: mouse and keyboard sharing (starts at login).
+- `lan-mouse-handoff.service`: handoff receiver and edge watcher (not enabled; only while Transfer mode is on).
 
 You can start or repair basic mouse sharing at any time by clicking **Start
 Lan Mouse** in the app launcher, or with `lan-mouse start`. It clears Transfer
@@ -394,7 +397,9 @@ only, and creates a **Start Lan Mouse** shortcut on the Desktop and in the
 Start Menu (Programs). Click it to start mouse and keyboard sharing without a
 console window. Windows never starts at login: click **Start Lan Mouse** after
 a reboot. The Run key and the Startup folder stay empty. If you turned on the
-Windows scheduled task from an older build, remove it. `handoff ensure` still
+Windows scheduled task from an older build, remove it. The installer and
+`start` also stop any old `lan-mouse-handoff.exe` and force extras off even if
+an old config enabled them. `handoff ensure` still
 exists for Transfer mode; do not use it for basic mouse sharing.
 
 After updating from an older build, run the downloaded new exe once so it
@@ -656,9 +661,10 @@ a tap always works. Holding F1 while dragging a window marks a gesture so the
 release does not open Options. Linux Options toggles Game mode (lock the mouse
 to this PC until you turn it off) and Transfer mode, edits drag process JPEG
 quality and frames per second in `handoff.toml`, and opens Advanced settings,
-the key sheet or Command Center. Transfer mode and handoff start off by
-default; nothing captures files, processes or windows until Transfer mode is
-on or the matching config key is `true`. The Linux Options panel was last
+the key sheet or Command Center. Transfer mode, Game mode, clipboard sync, file transfer, handoff, messages and
+the phone page start off by default; old config true values are ignored and
+nothing captures files, processes or windows or syncs the clipboard until
+Transfer mode is on for this session. The Linux Options panel was last
 live-checked on 2026-12-21 (screenshot
 `dist/screenshot-options-linux.png`); the new tap-to-open build was not live
 checked on either PC yet. On Linux **SUPER + F1** opens the Lan Mouse key sheet

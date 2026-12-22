@@ -83,7 +83,7 @@ const ROAD_TASKS: &[RoadTask] = &[
     RoadTask {
         area: "Urgent",
         title: "Transfer mode: opt-in extras",
-        detail: "File drag, window handoff, desk messages and phone page stay off until you turn on Transfer mode in Options (tap F1).",
+        detail: "Clipboard sync, file drag, window handoff, desk messages, phone page, Transfer and Game mode stay off until you turn on Transfer mode in Options (tap F1).",
         state: TaskState::Built,
     },
     RoadTask {

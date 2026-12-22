@@ -117,7 +117,7 @@ message.
 
 1. Reboot Linux and log in. `systemctl --user is-active lan-mouse.service`
    must be `active`; `lan-mouse-handoff.service` must stay `inactive` (off
-   until Transfer mode or `handoff = true`).
+   until Transfer mode is on for this session).
 2. Reboot Windows and sign in. Mouse sharing must stay off until you click
    **Start Lan Mouse**; no Run key, Startup folder or Task Scheduler entry.
 3. Start Windows sharing, wait for the link, then check `lan-mouse status

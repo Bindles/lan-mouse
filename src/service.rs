@@ -181,6 +181,22 @@ impl Service {
             self.activate_client(handle);
         }
 
+        // Register for Ctrl+C and SIGTERM (systemd stop/restart) once and keep
+        // both listeners alive for the whole loop, so no signal is missed.
+        #[cfg(unix)]
+        let mut sigterm = signal::unix::signal(signal::unix::SignalKind::terminate())
+            .expect("failed to wait for SIGTERM");
+        let shutdown = async {
+            #[cfg(unix)]
+            tokio::select! {
+                r = signal::ctrl_c() => r.expect("failed to wait for CTRL+C"),
+                _ = sigterm.recv() => {}
+            }
+            #[cfg(not(unix))]
+            signal::ctrl_c().await.expect("failed to wait for CTRL+C");
+        };
+        tokio::pin!(shutdown);
+
         let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
         idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         idle_tick.tick().await;
@@ -202,7 +218,7 @@ impl Service {
                     }
                 }
                 _ = self.config.changed() => self.handle_config_change(),
-                r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
+                _ = &mut shutdown => break,
             }
         }
 

@@ -40,13 +40,13 @@ Most current desktop environments and operating systems are fully supported, thi
 
 ## Just make my mouse and keyboard work
 
-1. **Start on both PCs.** On Linux run `lan-mouse start` (it also starts at login). On Windows click **Start Lan Mouse** on the Desktop or in the Start Menu, or run `lan-mouse.exe start`. This starts mouse and keyboard sharing only: it clears Transfer mode and stops window handoff.
+1. **Start on both PCs.** On Linux run `lan-mouse start` (it also starts at login). On Windows click **Start Lan Mouse** on the Desktop or in the Start Menu, or run `lan-mouse.exe start`. This starts mouse and keyboard sharing only: it clears Transfer mode, stops window handoff, stops `lan-mouse-handoff.exe`, and forces the optional extras off even if an old `config.toml` enabled them.
 2. **Cross the screen edge.** In this setup the ASUS Windows PC (`10.0.0.184`) is on the left edge of Linux: move the pointer off the left edge of the Linux screen. On the Windows PC move the pointer off the right edge to come back.
 3. **Check status.** Run `lan-mouse status` on Linux or `lan-mouse.exe status` on Windows. The line after the name must say `Connection: CONNECTED - ...`. If it says `Connection: NOT CONNECTED`, run `lan-mouse start` again and check that both PCs are on the same network.
 
-If the pointer is stuck or edges stop working, run `lan-mouse start` again. On Linux, press all `release_bind` keys together (default `Left Ctrl + Left Shift + Left Meta + Left Alt`) to get the pointer back.
+If the pointer is stuck or edges stop working, run `lan-mouse start` again. To get the pointer back without restarting, press all `release_bind` keys together: default **Left Ctrl + Left Shift + Left Meta + Left Alt + Esc**. In `config.toml` this is `release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "KeyEsc" ]`. Five keys together cannot fire while playing a game that uses WASD or other common keys.
 
-Files, window drag, desk messages, phone page and window handoff stay off by default. `lan-mouse start` clears Transfer mode and stops window handoff. If windows on the Windows PC turn yellow or get hidden, old window handoff is still running there: update that PC and run `lan-mouse.exe start` (or check Task Manager for `lan-mouse-handoff.exe`). Lan Mouse window handoff uses Windows screen capture (which draws a yellow border) and hides the source window; it is off by default.
+Clipboard sync, file transfer, window drag, desk messages, phone page/web UI, Transfer mode, Game mode and window handoff all stay off by default. Only plain mouse and keyboard sharing across the screen edge runs. The `lan-mouse-handoff.service` on Linux is not enabled and not started. Tap F1 to open Options: Game mode and Transfer mode show OFF. Transfer mode is the only switch for extras, and old `config.toml` true values are ignored; turn Transfer mode on only when you want clipboard sync, file drag, window handoff, messages or the phone page for that session. `lan-mouse start` clears Transfer mode and stops window handoff. If windows on the Windows PC turn yellow or get hidden, old window handoff is still running there: update that PC with the new zip and run `lan-mouse.exe start` (or check Task Manager for `lan-mouse-handoff.exe`). Lan Mouse window handoff uses Windows screen capture (which draws a yellow border) and hides the source window; it is off by default and forced off by the Windows installer and `start`.
 
 ### Caveats / Known Issues
 
@@ -375,17 +375,17 @@ the gtk frontend (see conditional compilation).
 ## Safety defaults and keys
 
 - Clipboard sharing is on by default. Every other multi-PC feature is opt-in and starts off on a fresh install.
-- **Opt-in switches:** `file_transfer = false` (file copy and file drag), `handoff = false` (process/window drag and window handoff), `messages = false` (desk messages and notes), `phone = false` (phone page). They stay off until you set one `true` in `config.toml`, or turn on **Transfer mode** for this session. Nothing reads, captures or sends files, processes or windows while they are off. Turn on Transfer mode in **Options** (tap **F1**) or with `lan-mouse extras on`; turn it off with `lan-mouse extras off`. The session flag is cleared on logout and by `lan-mouse start`.
+- **Opt-in switches:** clipboard sync, `file_transfer` (file copy and file drag), `handoff` (process/window drag and window handoff), `messages` (desk messages and notes) and `phone` (phone page/web UI) are all off by default. Old `true` values in `config.toml` are ignored; only **Transfer mode** turns them on for this session. Nothing syncs the clipboard, reads, captures or sends files, processes or windows, opens the phone page port, or starts the handoff service while Transfer mode is off. Turn on Transfer mode in **Options** (tap **F1**) or with `lan-mouse extras on`; turn it off with `lan-mouse extras off`. The session flag is cleared on logout and by `lan-mouse start`.
 - On Linux, mouse and keyboard sharing start at graphical login. On Windows, Lan Mouse does not start at login: click **Start Lan Mouse** on the Desktop or in the Start Menu. On either PC, **Start Lan Mouse** (or `lan-mouse start`) starts or repairs basic mouse and keyboard sharing by hand.
 - Lan Mouse does not shut itself off when idle by default (`idle_shutdown_hours = 0`). Set a number of hours to enable idle shutdown.
-- **Tap F1**: open **Options** on Linux and Windows. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Transfer mode** (file drag, process/window drag, desk messages and the phone page for this session) on or off. On Linux the panel also changes drag process settings (JPEG quality, frames per second, allowed apps) and opens Advanced settings, the key sheet or Command Center. On Windows it is a small native dialog: Yes = Game mode, No = Transfer mode, Cancel = close. A quick tap always opens Options; no hold is needed.
-- **F1 + drag window**: hold F1 and push an allowed window to the facing edge to send it. After a drag, releasing F1 does not open Options. This only works while Transfer mode is on (or `handoff = true`).
+- **Tap F1**: open **Options** on Linux and Windows. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Transfer mode** (clipboard sync, file drag, window handoff, desk messages and the phone page for this session) on or off. Both show OFF by default. On Linux the panel also changes drag process settings (JPEG quality, frames per second, allowed apps) and opens Advanced settings, the key sheet or Command Center. On Windows it is a small native dialog: Yes = Game mode, No = Transfer mode, Cancel = close. A quick tap always opens Options; no hold is needed.
+- **F1 + drag window**: hold F1 and push an allowed window to the facing edge to send it. After a drag, releasing F1 does not open Options. This only works while Transfer mode is on for the session.
 - **SUPER + F1**: open the key sheet (`lan-mouse keys`; use `lan-mouse keys --print` in a terminal).
-- Window handoff starts only with F1 held, only while Transfer mode is on (or `handoff = true`), and only after the other PC answers. A plain edge drag keeps the window on this PC. Windows never sends a dragged window automatically.
+- Window handoff starts only with F1 held, only while Transfer mode is on for the session, and only after the other PC answers. A plain edge drag keeps the window on this PC. Windows never sends a dragged window automatically.
 
 ### Options panel (Linux)
 
-Tap **F1** to open **Options**. The **Game mode** switch locks the mouse and keyboard to this PC until you turn it off. The **Transfer mode: process and file dragging** switch opts in to file drag and process/window dragging from the same menu; it starts off. The panel also sets drag JPEG quality and frames per second, and opens Advanced settings, the key sheet and Command Center. On Windows, Options is a simple dialog: Yes toggles Game mode, No toggles Transfer mode, Cancel closes.
+Tap **F1** to open **Options**. The **Game mode** switch locks the mouse and keyboard to this PC until you turn it off. The **Transfer mode: clipboard, files, handoff and phone** switch opts in to clipboard sync, file drag, window handoff, desk messages and the phone page from the same menu; it starts off. The panel also sets drag JPEG quality and frames per second, and opens Advanced settings, the key sheet and Command Center. On Windows, Options is a simple dialog: Yes toggles Game mode, No toggles Transfer mode, Cancel closes.
 
 <img src="dist/screenshot-options-linux.png" alt="Lan Mouse Options panel with Game mode and Transfer mode switches" width="560">
 
@@ -468,17 +468,18 @@ To create this file you can copy the following example config:
 ```toml
 # example configuration
 
-# configure release bind
-release_bind = [ "KeyA", "KeyS", "KeyD", "KeyF" ]
+# configure release bind: press all keys together to get the pointer back
+# (default: Left Ctrl + Left Shift + Left Meta + Left Alt + Esc)
+release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "KeyEsc" ]
 
 # optional port (defaults to 4242)
 port = 4242
 
+# all optional features default off; old true values are ignored until Transfer
+# mode is turned on for this session (tap F1 -> Options or `lan-mouse extras on`)
 # share the clipboard (text, rich text, images) with connected devices
-# (defaults to true)
-clipboard = true
-# everything else is opt-in (defaults to false); tap F1 and turn on Transfer
-# mode in Options, or run `lan-mouse extras on` for this session
+clipboard = false
+# file transfer, window handoff, messages and phone page are off by default too
 # send files copied in the file manager to connected devices; once
 # received they are put on the clipboard, ready to paste
 file_transfer = false
