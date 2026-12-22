@@ -3,6 +3,25 @@
 Built from `lan-mouse` branch `work` (upstream PR #580 plus a local fix so
 deleting the last client clears it from `config.toml`).
 
+## One-click Linux installer (2026-12-22)
+
+Build the package from the repo root:
+
+```sh
+scripts/package-linux.sh
+```
+
+This writes `dist/lan-mouse-linux-x86_64.tar.gz` with the release binaries and
+`install-linux.sh`. On the Linux PC, unpack it and run `./install-linux.sh`.
+The installer copies `lan-mouse`, `lan-mouse-ui` and `lan-mouse-command-center`
+to `~/.local/bin`, writes the two desktop entries and the systemd user units,
+enables `lan-mouse.service` at graphical login (the handoff unit stays off),
+and runs `lan-mouse handoff ensure`. If UFW is active it adds only the missing
+4242/4243 rules with `sudo -n`; it never asks for a password. Use
+`--no-start` to write files only. It needs no repo and no Cargo. The check
+script `scripts/install-linux-check.sh` covers the install and package path in
+a temp home. The Windows installer is still open.
+
 ## Files
 
 - `lan-mouse-linux-x86_64` - daemon + CLI + GTK window, installed at

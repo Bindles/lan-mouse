@@ -62,6 +62,21 @@ It can be used as a remote control for any device supported by Lan Mouse.
 
 ## Installation
 
+### Linux one-click package
+
+Unpack `lan-mouse-linux-x86_64.tar.gz` and run the installer once:
+
+```sh
+./install-linux.sh
+```
+
+It installs Lan Mouse to `~/.local/bin` for this user, adds the desktop entries
+and systemd user units, enables Linux login start, starts mouse and keyboard
+sharing, and adds missing UFW rules for ports 4242 and 4243 when possible. Use
+`./install-linux.sh --no-start` to write the files without starting services.
+Build the tarball from a checkout with `scripts/package-linux.sh`. The Linux
+package does not build Cargo or need the source tree.
+
 <details>
     <summary>Arch Linux</summary>
 

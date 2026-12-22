@@ -1,5 +1,12 @@
 # Lan Mouse test results
 
+## Linux installer checks (2026-12-22)
+
+- Feature: Card 5 Linux one-click installer. `dist/install-linux.sh` installs the release files next to it into `~/.local/bin`, writes the Settings and Command Center desktop entries with this home's paths, writes both systemd user units, links `lan-mouse.service` into `graphical-session.target.wants`, keeps the handoff unit off, and runs `lan-mouse handoff ensure`. With UFW active it adds only missing 4242/4243 rules with `sudo -n` and prints one manual `ufw allow` line for each rule it could not add; it never prompts for a password. `--no-start` writes files only and skips systemctl/start. `scripts/package-linux.sh` builds `dist/lan-mouse-linux-x86_64.tar.gz` (binaries + installer); the tarball is gitignored.
+- Checks: `bash -n` clean on all three scripts; `bash scripts/install-linux-check.sh` PASS 21/21 in a temp HOME with `XDG_DATA_HOME`/`XDG_CONFIG_HOME`, fake `lan-mouse`, `systemctl`, `sudo` and `ufw`: file install, desktop `Exec` paths, units, login symlink, handoff not enabled, `--no-start` runs nothing, start path runs `handoff ensure` and systemctl, existing firewall rules do not call sudo, missing rules print only the missing manual lines, package tarball lists `./install-linux.sh` and `./lan-mouse-linux-x86_64`, unpacked installer runs. A hash check of the real `~/.local/share/applications/lan-mouse*.desktop` and `~/.config/systemd/user/lan-mouse*.service` before and after the check was unchanged.
+- Real package build: `scripts/package-linux.sh` against `dist/` (with the current Linux binaries) built the tarball; listing checked.
+- Not checked: a run on a fresh Linux PC (no repo), a real login/reboot after install, a real UFW add with a password, and the Windows installer (still open).
+
 Date: 2026-12-17 (updated 2026-12-19 00:27 UTC with game mode, desk message feed, finished Command Center and final build hashes)
 Pair: Linux `bindles-alienware-aurorar13` `10.0.0.157` (middle/right) + Windows `ASUS-TUF-Z790` `10.0.0.184` (left)
 Planned PC3: `10.0.0.168` (i5-11400, RTX 3050), to the right of Linux; not online at 20:24-20:49 UTC. See `dist/SETUP.md` "Add a 3rd PC on the right".

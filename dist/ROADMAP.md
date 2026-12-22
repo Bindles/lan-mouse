@@ -63,10 +63,13 @@ What is built vs missing:
   center** card for devices, network and local commands; `lan-mouse center
   [--json]` prints the same local summary.
 - Missing for a real release: a single package per OS to run once on a fresh
-  PC (no dev repo, no cargo); a no-channel path for a fresh target PC (copy
-  one line or one file, or an open admin channel); Windows settings app /
-  installer; keyring for admin credentials; signed builds and a 1.0 tag (on
-  user go). Discovery, install-on/update-on, the 3-PC cap, per-edge handoff
+  PC (no dev repo, no cargo). Linux package is built 2026-12-22:
+  `scripts/package-linux.sh` makes `dist/lan-mouse-linux-x86_64.tar.gz` with
+  the binaries and `dist/install-linux.sh`; a fresh-PC run and the Windows
+  installer are still open. Also open: a no-channel path for a fresh target
+  PC (copy one line or one file, or an open admin channel); Windows settings
+  app / installer; keyring for admin credentials; signed builds and a 1.0 tag
+  (on user go). Discovery, install-on/update-on, the 3-PC cap, per-edge handoff
   targets, the desk map, and the tiny PC bus (`send` / `listen --json`) are
   built; live checks remain.
 
@@ -118,7 +121,7 @@ What is built vs missing:
 |---|---|---|
 | `[x]` | Loopback and smoke test | Scripted check on Linux (14/14) plus a two-PC script for services, ports, link, config and peer (Windows 12/12). Linux handoff loopback passed 2 clean runs (Hello, JPEG frame, hidden focus, typed key reached the terminal, Send back restored the window). Human checks cover drag, type, click, scroll, Send back and reconnect. (FIN-02) |
 | `[x]` | Release size | Windows exe stays 6-7 MB, no console window, no admin needed after the one-time firewall rules. |
-| `[ ]` | Installer and readme | Readme with screenshots. (FIN-08, SETUP-08) |
+| `[~]` | Installer and readme | Readme has screenshots and the Options panel. Linux one-click installer `dist/install-linux.sh` and tarball builder `scripts/package-linux.sh` built 2026-12-22 (unpack, run `./install-linux.sh`, no repo or cargo; installs binaries, desktop entries, units, login start, runs `handoff ensure`); `scripts/install-linux-check.sh` passes 21/21 in a temp home with fake systemctl/ufw and leaves the real home unchanged. Fresh-PC run, Windows installer and human read check still open. (FIN-08, SETUP-08) |
 | `[ ]` | Reboot test and 1.0 tag | Both directions pass the full list after a reboot on both PCs, then tag version 1.0. (FIN-08) |
 
 ## Card 6 - Finish and polish 1.0 (GATE - starts now, blocks cards 7-9)
@@ -211,4 +214,5 @@ lan-mouse listen --json [--topic <name>] [--once] [--timeout <sec>]
 - 1.2 third PC, 3 max (card 8): core logic built and unit-tested; manager map built in UI; 3-PC live test pending PC3 `10.0.0.168`.
 - 1.3 tiny PC bus for other tools (card 9): built on Linux and Windows (live both ways); Go snippet compile check passes; BuffDeck consumer pending.
 - 1.4 control center (card 10): device manager, network manager and command runner in Linux Settings, `lan-mouse center`, and the Command Center app (`lan-mouse-command-center`, CC-02) for all PCs and phones together; live look check passed, Ping all (5 of 6, phone included) and Update all ran from the window; phones found with no setup on the phone (CC-03); phone first-class (CC-04): **Find** opens Google Find My Device / Apple Find My (phone online and signed in), token-protected phone page on TCP 8787 sends prompts to the Omarchy default agent, Command Center dialog shows QR and UFW hint; finished Command Center and desk message flow (CC-05): shared feed across PCs and phone page, `lan-mouse messages`, phone quick notes, live phone feed, **Allow port 8787** with `pkexec`, scan status and 2 s refresh; 4 desk, 12 phone, 8 discover and 14 command-center tests pass; UFW rule `sudo ufw allow 8787/tcp` still needed (or select **Allow port 8787** in the Phone page dialog) before a real phone can connect.
+- Installer (2026-12-22): Linux one-click package built (`dist/install-linux.sh`, `scripts/package-linux.sh`, check script `scripts/install-linux-check.sh` 21/21 pass); fresh-PC and Windows installer pending.
 - 1.5 game mode (CC-06): one-click / F1 lock to this PC, `lan-mouse game` CLI, incoming control refused while on; 1 game, 2 emulation, 1 status and 15 command-center tests pass; live F1/button and Windows Enter refusal verified; Windows rebuild and optional global key bind pending.
