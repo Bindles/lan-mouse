@@ -33,8 +33,9 @@ BindsTo=graphical-session.target
 
 [Service]
 ExecStart=%h/.local/bin/lan-mouse daemon
-# No automatic restart: an idle shutdown stays off until the next login.
-Restart=no
+# Restart after a crash; a clean stop or logout stays stopped.
+Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=graphical-session.target
@@ -446,14 +447,14 @@ fn linux_install_script() -> String {
 mkdir -p "$HOME/.local/bin" "$HOME/.config/systemd/user" "$HOME/.local/share/applications"
 cat > "$HOME/.local/bin/lan-mouse-start" <<'LM_START'
 #!/bin/sh
-exec "$HOME/.local/bin/lan-mouse" handoff ensure
+exec "$HOME/.local/bin/lan-mouse" start
 LM_START
 chmod +x "$HOME/.local/bin/lan-mouse-start"
 cat > "$HOME/.local/share/applications/lan-mouse-start.desktop" <<LM_DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Start Lan Mouse
-Comment=Start mouse and keyboard sharing. Tap F1: Options (game mode and Transfer mode).
+Comment=Start basic mouse and keyboard sharing. Stops window handoff and clears Transfer mode.
 Exec=$HOME/.local/bin/lan-mouse-start
 Icon=input-mouse
 Terminal=false

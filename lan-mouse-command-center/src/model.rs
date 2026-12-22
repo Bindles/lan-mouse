@@ -734,7 +734,7 @@ pub fn linked_peers(status: Option<&StatusJson>) -> Vec<String> {
 }
 
 pub fn ensure_args() -> Vec<String> {
-    vec!["handoff".into(), "ensure".into()]
+    vec!["start".into()]
 }
 
 pub fn install_args(target: &str, edge: &str) -> Vec<String> {
@@ -993,7 +993,7 @@ mod tests {
 
     #[test]
     fn command_builders_keep_args_separate() {
-        assert_eq!(ensure_args(), vec!["handoff", "ensure"]);
+        assert_eq!(ensure_args(), vec!["start"]);
         assert_eq!(
             install_args("10.0.0.168", "right"),
             vec!["install-on", "10.0.0.168", "--edge", "right", "--json"]

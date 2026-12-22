@@ -60,9 +60,16 @@ pub fn is_on() -> bool {
     read_flag(EXTRAS_FILE)
 }
 
-/// Write the flag without side effects (used by idle shutdown).
+/// Remove stale handoff input-block markers (left button, drop tab).
+pub fn clear_input_markers() {
+    let _ = fs::remove_file(flag_path("lan-mouse-drop"));
+    let _ = fs::remove_file(flag_path("lan-mouse-left"));
+}
+
+/// Clear Transfer mode and stale handoff markers (left button, drop tab).
 pub fn clear() {
     write_flag(EXTRAS_FILE, false);
+    clear_input_markers();
 }
 
 fn set_flag(on: bool) {

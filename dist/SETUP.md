@@ -16,7 +16,7 @@ This writes `dist/lan-mouse-linux-x86_64.tar.gz` with the release binaries and
 The installer copies `lan-mouse`, `lan-mouse-ui` and `lan-mouse-command-center`
 to `~/.local/bin`, writes the two desktop entries and the systemd user units,
 enables `lan-mouse.service` at graphical login (the handoff unit stays off),
-and runs `lan-mouse handoff ensure`. If UFW is active it adds only the missing
+and runs `lan-mouse start` (basic mouse and keyboard sharing only). If UFW is active it adds only the missing
 4242/4243 rules with `sudo -n`; it never asks for a password. Use
 `--no-start` to write files only. It needs no repo and no Cargo. The check
 script `scripts/install-linux-check.sh` covers the install and package path in
@@ -31,7 +31,8 @@ a temp home. The Windows installer is still open.
 - `lan-mouse-windows-x86_64.exe` - Windows daemon + CLI. One small file, no
   PowerToys, no GTK, no installer. It does not include the GPUI app yet.
   `lan-mouse.exe handoff update` copies this file to both `lan-mouse.exe`
-  and `lan-mouse-handoff.exe` in `C:\Apps\Lan Mouse` and restarts both.
+  and `lan-mouse-handoff.exe` in `C:\Apps\Lan Mouse` and starts basic mouse
+  sharing (window handoff stays off).
 - `lan-mouse-ui.desktop` - launcher entry ("Lan Mouse Settings").
 - `config.example.toml` - Linux config template.
 
@@ -51,7 +52,7 @@ a temp home. The Windows installer is still open.
   in flight. With 3 PCs, copied files go to every linked PC once.
 - Release hotkey: hold `Ctrl + Shift + Super + Alt` on Linux to lock the mouse back to the local screen. On Windows hold `Ctrl + Shift + Alt + Win` to release Windows input capture; this also tells the other PC to release keys and capture. If Windows input is stuck, tap Left Ctrl twice while control is on Windows to clear a local Ctrl, or press `Ctrl + Alt + Del` (Lan Mouse cannot block it), open Task Manager, and end `lan-mouse.exe` and `lan-mouse-handoff.exe`.
 - Desk map: the simple view shows this PC in the middle and each paired PC on its edge (left, right, top, bottom) with online, paused or offline state. The same edge works for mouse, Ctrl-drag window handoff and file drag. Up to 3 PCs total (this PC plus 2 peers).
-- Linux mouse sharing starts at graphical login. **Start Lan Mouse** in the app launcher restarts it by hand. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode and handoff stay off until you tap F1 and turn them on in Options.
+- Linux mouse sharing starts at graphical login and restarts after a crash (`Restart=on-failure`). **Start Lan Mouse** or `lan-mouse start` resets to basics: clears Transfer mode, stops window handoff and restarts mouse sharing. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode and handoff stay off until you tap F1 and turn them on in Options.
 - GPUI settings window + tray icon: shows the local fingerprint, port,
   capture/emulation state, authorized devices, permission requests, screen
   clients (activate/deactivate, rotate position, remove), and add-client
@@ -316,7 +317,7 @@ lan-mouse cli save-config
 ```sh
 lan-mouse handoff config          # targets: 10.0.0.184 left AND 10.0.0.168 right
 lan-mouse status --json           # peers[] has Windows left and PC3 right
-lan-mouse handoff ensure          # restart services if needed
+lan-mouse start                    # restart basic mouse sharing; stop handoff
 ```
 
 Pairing Windows stays as before (Linux sits to the right of Windows). The
@@ -345,22 +346,26 @@ for when PC3 is online.
 `lan-mouse.service` is enabled for the graphical login session, so mouse,
 keyboard and clipboard sharing start at login. `lan-mouse-handoff.service`
 stays disabled and starts only while extras or `handoff = true` is on.
-`Restart=no` keeps both off after an idle shutdown until the next login or
-until you click **Start Lan Mouse**.
+The mouse unit uses `Restart=on-failure` and `RestartSec=2`, so a crash or
+dropped link recovers by itself. It does not shut itself off when idle
+(`idle_shutdown_hours = 0`). The handoff unit stays `Restart=no` and is never
+enabled at login.
 
 - `lan-mouse.service`: mouse, keyboard and clipboard sharing (starts at login).
 - `lan-mouse-handoff.service`: handoff receiver and edge watcher (only while
 extras or `handoff = true` is enabled).
 
-You can start or repair mouse sharing at any time by clicking **Start Lan
-Mouse** in the app launcher, or with `lan-mouse handoff ensure`. `ensure` also
-creates or refreshes the launcher and keeps login start enabled. Tap F1 (or
-run `lan-mouse extras on`) to turn on Transfer mode in Options; that starts the
-handoff service too. Tap F1 to open Options, where you can turn Game
-mode and Transfer mode on or off and change drag process settings.
+You can start or repair basic mouse sharing at any time by clicking **Start
+Lan Mouse** in the app launcher, or with `lan-mouse start`. It clears Transfer
+mode, stops window handoff, refreshes the launcher and keeps login start
+enabled. Tap F1 (or run `lan-mouse extras on`) to turn on Transfer mode in
+Options; that starts the handoff service too. Tap F1 to open Options, where
+you can turn Game mode and Transfer mode on or off and change drag process
+settings.
 
 ```sh
-lan-mouse handoff ensure
+lan-mouse start
+lan-mouse status   # first line: Connection: CONNECTED or NOT CONNECTED
 ```
 
 Firewall: allow TCP+UDP 4242 and 4243 once with `ufw`.
@@ -376,19 +381,21 @@ netsh advfirewall firewall add rule name="Lan Mouse Handoff UDP" dir=in action=a
 netsh advfirewall firewall add rule name="Lan Mouse Handoff TCP" dir=in action=allow protocol=TCP localport=4243 profile=private,domain
 ```
 
-Start or repair both daemons with one command:
+Start or repair basic mouse sharing with one command:
 
 ```powershell
-& 'C:\Apps\Lan Mouse\lan-mouse-handoff.exe' handoff ensure
+& 'C:\Apps\Lan Mouse\lan-mouse.exe' start
 ```
 
-`handoff ensure` removes any old login autostart entry, starts the mouse daemon
-only, and starts the handoff daemon only when extras or `handoff = true` is
-enabled. It also creates a **Start Lan Mouse** shortcut on the Desktop and in
-the Start Menu (Programs). Click it to start mouse and keyboard sharing without
-a console window. Windows never starts at login: click **Start Lan Mouse** after
+`start` clears Transfer mode and stale markers, stops `lan-mouse-handoff.exe`
+(window handoff off, so no Windows screen capture, yellow border or hidden
+windows), removes any old login autostart entry, restarts a fresh mouse daemon
+only, and creates a **Start Lan Mouse** shortcut on the Desktop and in the
+Start Menu (Programs). Click it to start mouse and keyboard sharing without a
+console window. Windows never starts at login: click **Start Lan Mouse** after
 a reboot. The Run key and the Startup folder stay empty. If you turned on the
-Windows scheduled task from an older build, remove it.
+Windows scheduled task from an older build, remove it. `handoff ensure` still
+exists for Transfer mode; do not use it for basic mouse sharing.
 
 After updating from an older build, run the downloaded new exe once so it
 copies itself, restarts the daemons with F1 support, and creates the shortcut:
@@ -397,7 +404,7 @@ copies itself, restarts the daemons with F1 support, and creates the shortcut:
 & "$HOME\Downloads\lan-mouse-windows-x86_64.exe" handoff update
 ```
 
-The shortcut calls `C:\Apps\Lan Mouse\lan-mouse.exe handoff ensure` through
+The shortcut calls `C:\Apps\Lan Mouse\lan-mouse.exe start` through
 `Start Lan Mouse.vbs` in the same folder. If you want a manual launcher, that
 script is the same file.
 
@@ -431,16 +438,17 @@ lan-mouse note "Lunch is ready"
 lan-mouse handoff list
 lan-mouse handoff send --window Freebuff --peer 10.0.0.157
 lan-mouse handoff daemon
-lan-mouse handoff ensure
+lan-mouse start
+lan-mouse handoff ensure          # only for Transfer mode / window handoff
 lan-mouse handoff config
 ```
 
 ### Status map and the small app bridge
 
-- `lan-mouse status` prints where Lan Mouse is installed on this PC (exe,
-  config, cert, handoff config, download folder), if the mouse and handoff
-  daemons run, and how the PCs are mapped on screen edges with live
-  active/connected state.
+- `lan-mouse status` prints a short page: `Connection: CONNECTED` or
+  `Connection: NOT CONNECTED`, mouse sharing state, Extras, the PC map with
+  live active/connected state, clipboard/files/game mode, and the exe/config
+  paths. `Connection: NOT CONNECTED` tells you the next command to run.
 - `lan-mouse status --json` prints the same as JSON with `schema: 2` for other
   apps: `peers[]` (up to 3 PCs with name, IP, edge, active, connected, port),
   `peer` (first active/connected for old readers), `handoff.targets[]` (one

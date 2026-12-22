@@ -38,6 +38,15 @@ Most current desktop environments and operating systems are fully supported, thi
 - Windows
 - MacOS
 
+## Just make my mouse and keyboard work
+
+1. **Start on both PCs.** On Linux run `lan-mouse start` (it also starts at login). On Windows click **Start Lan Mouse** on the Desktop or in the Start Menu, or run `lan-mouse.exe start`. This starts mouse and keyboard sharing only: it clears Transfer mode and stops window handoff.
+2. **Cross the screen edge.** In this setup the ASUS Windows PC (`10.0.0.184`) is on the left edge of Linux: move the pointer off the left edge of the Linux screen. On the Windows PC move the pointer off the right edge to come back.
+3. **Check status.** Run `lan-mouse status` on Linux or `lan-mouse.exe status` on Windows. The line after the name must say `Connection: CONNECTED - ...`. If it says `Connection: NOT CONNECTED`, run `lan-mouse start` again and check that both PCs are on the same network.
+
+If the pointer is stuck or edges stop working, run `lan-mouse start` again. On Linux, press all `release_bind` keys together (default `Left Ctrl + Left Shift + Left Meta + Left Alt`) to get the pointer back.
+
+Files, window drag, desk messages, phone page and window handoff stay off by default. `lan-mouse start` clears Transfer mode and stops window handoff. If windows on the Windows PC turn yellow or get hidden, old window handoff is still running there: update that PC and run `lan-mouse.exe start` (or check Task Manager for `lan-mouse-handoff.exe`). Lan Mouse window handoff uses Windows screen capture (which draws a yellow border) and hides the source window; it is off by default.
 
 ### Caveats / Known Issues
 
@@ -366,9 +375,9 @@ the gtk frontend (see conditional compilation).
 ## Safety defaults and keys
 
 - Clipboard sharing is on by default. Every other multi-PC feature is opt-in and starts off on a fresh install.
-- **Opt-in switches:** `file_transfer = false` (file copy and file drag), `handoff = false` (process/window drag and window handoff), `messages = false` (desk messages and notes), `phone = false` (phone page). They stay off until you set one `true` in `config.toml`, or turn on **Transfer mode** for this session. Nothing reads, captures or sends files, processes or windows while they are off. Turn on Transfer mode in **Options** (tap **F1**) or with `lan-mouse extras on`; turn it off with `lan-mouse extras off`. The session flag is cleared on logout and on idle shutdown.
-- On Linux, mouse and keyboard sharing start at graphical login. On Windows, Lan Mouse does not start at login: click **Start Lan Mouse** on the Desktop or in the Start Menu. On either PC, **Start Lan Mouse** (or `lan-mouse handoff ensure`) starts or repairs mouse and keyboard sharing by hand.
-- If no peer is seen for 2 hours, Lan Mouse shuts itself off (`idle_shutdown_hours = 2`; set `0` to disable).
+- **Opt-in switches:** `file_transfer = false` (file copy and file drag), `handoff = false` (process/window drag and window handoff), `messages = false` (desk messages and notes), `phone = false` (phone page). They stay off until you set one `true` in `config.toml`, or turn on **Transfer mode** for this session. Nothing reads, captures or sends files, processes or windows while they are off. Turn on Transfer mode in **Options** (tap **F1**) or with `lan-mouse extras on`; turn it off with `lan-mouse extras off`. The session flag is cleared on logout and by `lan-mouse start`.
+- On Linux, mouse and keyboard sharing start at graphical login. On Windows, Lan Mouse does not start at login: click **Start Lan Mouse** on the Desktop or in the Start Menu. On either PC, **Start Lan Mouse** (or `lan-mouse start`) starts or repairs basic mouse and keyboard sharing by hand.
+- Lan Mouse does not shut itself off when idle by default (`idle_shutdown_hours = 0`). Set a number of hours to enable idle shutdown.
 - **Tap F1**: open **Options** on Linux and Windows. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Transfer mode** (file drag, process/window drag, desk messages and the phone page for this session) on or off. On Linux the panel also changes drag process settings (JPEG quality, frames per second, allowed apps) and opens Advanced settings, the key sheet or Command Center. On Windows it is a small native dialog: Yes = Game mode, No = Transfer mode, Cancel = close. A quick tap always opens Options; no hold is needed.
 - **F1 + drag window**: hold F1 and push an allowed window to the facing edge to send it. After a drag, releasing F1 does not open Options. This only works while Transfer mode is on (or `handoff = true`).
 - **SUPER + F1**: open the key sheet (`lan-mouse keys`; use `lan-mouse keys --print` in a terminal).
@@ -479,8 +488,8 @@ handoff = false
 messages = false
 # phone page web server on port 8787
 phone = false
-# shut Lan Mouse off after this many hours with no peer (0 = never)
-idle_shutdown_hours = 2
+# shut Lan Mouse off after this many hours with no peer (default 0 = never)
+idle_shutdown_hours = 0
 # copied files larger than this in total (MiB) are not sent (defaults to 2048)
 file_auto_limit_mb = 2048
 # where received files are stored (defaults to Downloads/Lan Mouse)

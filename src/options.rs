@@ -321,7 +321,7 @@ fn show_windows_dialog() -> Result<(), String> {
             };
             match message_box(&windows_options_text(&state))? {
                 DialogChoice::Yes if !state.mouse_active => {
-                    run_self_command_windows(&["handoff", "ensure"]);
+                    run_self_command_windows(&["start"]);
                 }
                 DialogChoice::Yes => {
                     let action = if state.game_mode { "off" } else { "on" };
@@ -738,7 +738,7 @@ fn show_window() -> Result<(), String> {
                 let _ = std::thread::Builder::new()
                     .name("lan-mouse-options-start".into())
                     .spawn(move || {
-                        let ok = self_command(&["handoff".into(), "ensure".into()]);
+                        let ok = self_command(&["start".into()]);
                         if let Ok(mut guard) = action_notice.lock() {
                             *guard = Some(if ok {
                                 "Lan Mouse start checked. Reconnecting...".to_string()

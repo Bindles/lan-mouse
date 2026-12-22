@@ -101,6 +101,8 @@ struct Incoming {
 
 impl Service {
     pub async fn new(config: Config) -> Result<Self, ServiceError> {
+        // Never keep a stale left-button/drop marker from blocking screen edges.
+        crate::extras::clear_input_markers();
         let client_manager = ClientManager::default();
         for client in config.clients() {
             client_manager.add_with_config(client);

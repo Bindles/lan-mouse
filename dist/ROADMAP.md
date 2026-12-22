@@ -14,18 +14,25 @@ starts on its own at login. Windows starts with one click. Tap F1 opens
 Options for games and rare extras; tap must work on both PCs. Work from top
 to bottom.
 
+**Stability reset (2026-12-22):** roadmap feature work is paused. Basics only:
+one peer (ASUS `10.0.0.184` on the left edge), screen edges, clipboard on; file
+transfer, window drag, phone, messages and experimental modes stay off. Run
+`lan-mouse start` to reset to basics. No self-shutdown (`idle_shutdown_hours =
+0`). Mouse service restarts after a crash (`Restart=on-failure`,
+`RestartSec=2`). Window handoff is stopped by `start` on both PCs.
+
 ### P0 - Urgent for daily work
 
 | | Task | State |
 |---|---|---|
 | `[~]` | Mouse and keyboard sharing on both PCs | Linux mouse service is active and listening on 4242. Peer `ASUS-TUF-Z790` `10.0.0.184` connected and stable after the 2026-12-21 20:00 UTC rebuild (data link up, no drops in the 3+ minute check). Install the new Windows exe `d7c6682a...` to match. |
 | `[~]` | Linux auto-start at login | `lan-mouse.service` enabled in `graphical-session.target.wants`; `lan-mouse-handoff.service` stays disabled. Mouse sharing is running now. Login and reboot check pending. |
-| `[x]` | Start Lan Mouse click on Linux | App launcher entry runs `lan-mouse-start` then `lan-mouse handoff ensure`. Live test: started mouse service and connected the peer. |
+| `[x]` | Start Lan Mouse click on Linux | App launcher entry runs `lan-mouse-start` -> `lan-mouse start` (basic mouse and keyboard only; clears Transfer mode, stops window handoff, enables and restarts the mouse service). Live check 2026-12-22: service active, connected to ASUS, capture marker 0 while idle. |
 | `[~]` | Windows manual start only | Windows has no Run key, Startup folder or Task Scheduler entry. New exe creates **Start Lan Mouse** on Desktop and Start Menu and adds F1 handling. Needs copy, `handoff update`, and live check on Windows. |
 | `[~]` | F1 tap opens Options | 2026-12-22: single tap F1 opens Options on Linux (GTK) and Windows (native Yes/No/Cancel dialog): Yes = Game mode, No = Transfer mode, Cancel = close. Hold gestures (650 ms Transfer toggle, 1800 ms Options) dropped; F1 + drag window still works and its release does not open Options. Linux `hotkey` and key-sheet tests pass; Windows cross-build passes; both live F1 checks pending Nick. |
 | `[~]` | Transfer mode off/on in Options | Turn Transfer mode on/off in Options (tap F1) or `lan-mouse extras on|off`; starts/stops handoff service/daemon. File transfer and process/window drag both require it (or the matching config key). Off by default; nothing is captured while off. Linux path built; Windows live check pending. |
-| `[x]` | Safety defaults | Clipboard on by default. `file_transfer`, `handoff`, `messages` and `phone` default false in config; no extras runtime flag on a fresh install; nothing reads, captures or sends files, processes or windows until opted in. Idle shutdown after 2 hours. No Windows login autostart. |
-| `[~]` | Install new Windows build | New exe `dist/lan-mouse-windows-x86_64.exe` (7,650,304 bytes, SHA256 `83745f19ffd3fdc3a47b5780fe6bc568e9b3d553c4bcd6e178a519d7859d84a8`, built 2026-12-22 17:15 UTC) has tap-F1 Options dialog and opt-in defaults; `dist/lan-mouse-windows-x86_64.zip` has the one-click installer. Copy the zip/exe to Windows and run `install-windows.cmd` (or `handoff update`); live check of Start Lan Mouse and tap F1 opens Options is pending. WinRM from Linux has no WSMan client, SSH 22 is closed and SMB 445 denies access. |
+| `[x]` | Safety defaults | Clipboard on by default. `file_transfer`, `handoff`, `messages` and `phone` default false in config; no extras runtime flag on a fresh install; nothing reads, captures or sends files, processes or windows until opted in. `lan-mouse start` stops handoff and clears Transfer mode on both PCs. Idle shutdown default is 0 (never). Windows mouse daemon `lan-mouse-handoff.exe` (window capture + hidden source window) is stopped by `start` and by `handoff update`, so no yellow border or hidden windows by default. No Windows login autostart. |
+| `[~]` | Install new Windows build | New exe `dist/lan-mouse-windows-x86_64.exe` (7,654,912 bytes, SHA256 `bdbe62be677f4f782aab61ef0f099dd471d20acb248eb5b0c428203d9c440ebe`, built 2026-12-22 18:01 UTC) adds `lan-mouse start` (stops `lan-mouse-handoff.exe`, fresh mouse daemon only), makes `handoff update` and **Start Lan Mouse** use `start`, and keeps window handoff off. `dist/lan-mouse-windows-x86_64.zip` (SHA256 `9ec6e898366dcfaf330718daec8cd0630fd44a56adc0893f4caf4295f9f8d04a`) has the one-click installer. Run `install-windows.cmd` on Windows, then `lan-mouse status`; live check pending. WinRM from Linux has no WSMan client, SSH 22 is closed and SMB 445 denies access. |
 
 ### P1 - Next (workflow extras when needed)
 

@@ -22,6 +22,7 @@ pub mod options;
 pub mod phone;
 pub mod service;
 mod share;
+pub mod start;
 pub mod status;
 #[cfg(windows)]
 pub mod windows;

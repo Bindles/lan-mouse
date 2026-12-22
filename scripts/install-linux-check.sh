@@ -89,10 +89,20 @@ fi
 # 2. Start path with fake systemctl and ufw; all firewall rules exist so sudo stays unused.
 out="$(HOME="$home" XDG_DATA_HOME="$home/.local/share" XDG_CONFIG_HOME="$home/.config" PATH="$fake_bin:$PATH" bash "$installer" --source "$fake_src" 2>&1)"
 if [ $? -eq 0 ]; then ok "install with start exits 0"; else bad "install with start: $out"; fi
-if grep -qx "handoff ensure" "$home/handoff-calls" 2>/dev/null; then
-  ok "installer runs lan-mouse handoff ensure"
+if grep -qx "start" "$home/handoff-calls" 2>/dev/null; then
+  ok "installer runs lan-mouse start"
 else
-  bad "handoff ensure was not called"
+  bad "lan-mouse start was not called"
+fi
+if grep -q 'lan-mouse" start' "$home/.local/bin/lan-mouse-start"; then
+  ok "mouse unit restarts after a crash"
+else
+  bad "mouse unit restart policy missing"
+fi
+if grep -q 'lan-mouse" start' "$home/.local/bin/lan-mouse-start"; then
+  ok "start launcher uses lan-mouse start"
+else
+  bad "start launcher does not call lan-mouse start"
 fi
 if [ -s "$home/systemctl-calls" ]; then
   ok "installer calls systemctl --user"

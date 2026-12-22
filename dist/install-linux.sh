@@ -12,7 +12,7 @@ Usage: install-linux.sh [--source DIR] [--no-start] [--help]
 Installs Lan Mouse for this user from the release files:
   lan-mouse-linux-x86_64 (required), lan-mouse-ui, lan-mouse-command-center.
 Copies them to ~/.local/bin, writes systemd user units and desktop entries,
-enables Linux login start, and runs `lan-mouse handoff ensure`.
+enables Linux login start, and runs `lan-mouse start`.
 
   --source DIR  Folder with the release files (default: folder of this script)
   --no-start    Write files only; do not call systemctl or start services
@@ -73,7 +73,7 @@ done
 
 cat > "$bin_dir/lan-mouse-start" <<'LM_START'
 #!/bin/sh
-exec "$HOME/.local/bin/lan-mouse" handoff ensure
+exec "$HOME/.local/bin/lan-mouse" start
 LM_START
 chmod 0755 "$bin_dir/lan-mouse-start"
 
@@ -115,8 +115,9 @@ BindsTo=graphical-session.target
 
 [Service]
 ExecStart=%h/.local/bin/lan-mouse daemon
-# No automatic restart: an idle shutdown stays off until the next login.
-Restart=no
+# Restart after a crash; a clean stop or logout stays stopped.
+Restart=on-failure
+RestartSec=2
 
 [Install]
 WantedBy=graphical-session.target
@@ -142,13 +143,13 @@ for target in default.target multi-user.target; do
 done
 
 if [ "$start" -eq 0 ]; then
-  echo "Lan Mouse is installed. Start it with: lan-mouse handoff ensure"
+  echo "Lan Mouse is installed. Start it with: lan-mouse start"
   exit 0
 fi
 
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user disable lan-mouse-handoff.service >/dev/null 2>&1 || true
-"$bin_dir/lan-mouse" handoff ensure
+"$bin_dir/lan-mouse" start
 
 # Add only the Lan Mouse ports when ufw is active. Never ask for a password here.
 if command -v ufw >/dev/null 2>&1; then

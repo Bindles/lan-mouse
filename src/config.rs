@@ -94,7 +94,7 @@ struct ConfigToml {
     /// phone page web server on LAN port 8787
     /// (default: false; set true or turn on Transfer mode in Options)
     phone: Option<bool>,
-    /// shut Lan Mouse off after this many hours with no peer (default: 2,
+    /// shut Lan Mouse off after this many hours with no peer (default: 0,
     /// 0 = never)
     idle_shutdown_hours: Option<u64>,
     /// largest total size, in MiB, of copied files that are sent automatically
@@ -174,6 +174,8 @@ pub enum Command {
     Cli(CliArgs),
     /// run in daemon mode
     Daemon,
+    /// start basic mouse and keyboard sharing (clears Transfer mode and stops window handoff)
+    Start,
     /// share an authorized window with the other PC
     Handoff(crate::handoff::HandoffArgs),
     /// show where Lan Mouse is installed and how the PCs are mapped
@@ -698,13 +700,13 @@ impl Config {
         enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.phone))
     }
 
-    /// hours with no peer before Lan Mouse shuts itself off (default: 2,
+    /// hours with no peer before Lan Mouse shuts itself off (default: 0,
     /// 0 = never)
     pub fn idle_shutdown_hours(&self) -> u64 {
         self.config_toml
             .as_ref()
             .and_then(|c| c.idle_shutdown_hours)
-            .unwrap_or(2)
+            .unwrap_or(0)
     }
 
     /// how long without a peer before shutting down; `None` disables it

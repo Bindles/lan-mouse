@@ -346,47 +346,65 @@ fn handoff_session_running() -> bool {
     }
 }
 
+fn peer_label(p: &Peer) -> String {
+    let name = p.name.as_deref().unwrap_or("unknown");
+    match p.ip.as_deref() {
+        Some(ip) => format!("{name} ({ip})"),
+        None => name.to_string(),
+    }
+}
+
+fn connection_summary(r: &StatusReport) -> String {
+    let connected = r
+        .peers
+        .iter()
+        .find(|p| p.connected)
+        .or_else(|| r.peer.as_ref().filter(|p| p.connected));
+    if let Some(p) = connected {
+        return format!(
+            "Connection: CONNECTED - {} on {} edge",
+            peer_label(p),
+            p.edge
+        );
+    }
+    if r.input.connected || r.data_link.connected {
+        return "Connection: CONNECTED".into();
+    }
+    if !r.services.mouse_active {
+        return "Connection: NOT CONNECTED - mouse sharing is stopped. Run: lan-mouse start".into();
+    }
+    if let Some(p) = r.peers.first().or(r.peer.as_ref()) {
+        return format!(
+            "Connection: NOT CONNECTED - waiting for {} on {} edge",
+            peer_label(p),
+            p.edge
+        );
+    }
+    "Connection: NOT CONNECTED - no other PC configured".into()
+}
+
 fn print_human(r: &StatusReport) {
     println!("Lan Mouse {} on {} ({})", r.version, r.host, r.os);
-    println!("Install");
-    println!("  exe: {}", opt(&r.install.exe));
-    println!("  config: {}", opt(&r.install.config));
-    println!("  cert: {}", opt(&r.install.cert));
-    println!("  handoff config: {}", opt(&r.install.handoff_config));
-    println!("  download dir: {}", opt(&r.install.download_dir));
-    println!("Services");
+    println!("{}", connection_summary(r));
     println!(
-        "  mouse daemon: {}",
+        "Mouse sharing: {}",
         if r.services.mouse_active {
             "running"
         } else {
-            "stopped"
-        }
-    );
-    println!(
-        "  handoff daemon: {}",
-        if r.services.handoff_active {
-            "running"
-        } else {
-            "stopped"
-        }
-    );
-    println!(
-        "Game mode: {}",
-        if r.game_mode {
-            "on - mouse stays on this PC"
-        } else {
-            "off"
+            "stopped - run: lan-mouse start"
         }
     );
     println!(
         "Extras: {}",
         if r.extras {
-            "on - file drag, messages, phone page and handoff are allowed"
+            "on - run: lan-mouse start to return to basics"
         } else {
-            "off - tap F1 and turn on Transfer mode in Options"
+            "off - Transfer mode and window handoff are off"
         }
     );
+    if r.services.handoff_active || r.handoff.active {
+        println!("Handoff: running - run: lan-mouse start to stop window handoff");
+    }
     println!("PC map (port {})", r.data_link.port);
     if r.peers.is_empty() {
         println!("  no other PC configured");
@@ -400,10 +418,9 @@ fn print_human(r: &StatusReport) {
             flags.push("connected");
         }
         println!(
-            "  [{}] {} {} {} (port {})",
+            "  [{}] {} {} (port {})",
             p.edge,
-            p.name.as_deref().unwrap_or("unknown"),
-            p.ip.as_deref().unwrap_or("no ip"),
+            peer_label(p),
             if flags.is_empty() {
                 "idle".to_string()
             } else {
@@ -413,44 +430,17 @@ fn print_human(r: &StatusReport) {
         );
     }
     println!(
-        "Handoff (offer udp {}, edge {})",
-        r.handoff.offer_port, r.handoff.edge
+        "Clipboard: {}   Files: {}   Game mode: {}",
+        if r.transfer.clipboard { "on" } else { "off" },
+        if r.transfer.files { "on" } else { "off" },
+        if r.game_mode { "on" } else { "off" }
     );
-    println!(
-        "  daemon: {}   session: {}",
-        if r.services.handoff_active {
-            "running"
-        } else {
-            "stopped"
-        },
-        if r.handoff.active { "active" } else { "none" }
-    );
-    println!("  peer: {}", opt(&r.handoff.peer));
-    for target in &r.handoff.targets {
-        println!(
-            "  target: {} ({}) on {}",
-            target.name, target.peer, target.edge
-        );
+    if let Some(exe) = &r.install.exe {
+        println!("Exe: {exe}");
     }
-    println!("  allow: {}", r.handoff.allow.join(", "));
-    println!(
-        "Clipboard and files: {} (auto limit {} MiB, saved to {})",
-        if r.transfer.enabled {
-            if r.transfer.files {
-                "on"
-            } else {
-                "clipboard only"
-            }
-        } else {
-            "off"
-        },
-        r.transfer.auto_limit_mb,
-        opt(&r.transfer.download_dir)
-    );
-}
-
-fn opt(v: &Option<String>) -> &str {
-    v.as_deref().unwrap_or("-")
+    if let Some(cfg) = &r.install.config {
+        println!("Config: {cfg}");
+    }
 }
 
 #[cfg(test)]
@@ -542,5 +532,31 @@ mod tests {
         assert_eq!(back.schema, 2);
         assert!(back.game_mode);
         assert_eq!(back.handoff.targets.len(), 1);
+    }
+    #[test]
+    fn connection_summary_is_clear() {
+        let mut report = StatusReport::default();
+        report.services.mouse_active = true;
+        report.peers = vec![Peer {
+            name: Some("ASUS-TUF-Z790".into()),
+            ip: Some("10.0.0.184".into()),
+            edge: "left".into(),
+            active: true,
+            connected: true,
+            port: 4242,
+        }];
+        report.input.connected = true;
+        assert_eq!(
+            connection_summary(&report),
+            "Connection: CONNECTED - ASUS-TUF-Z790 (10.0.0.184) on left edge"
+        );
+        report.peers[0].connected = false;
+        report.input.connected = false;
+        assert!(
+            connection_summary(&report)
+                .starts_with("Connection: NOT CONNECTED - waiting for ASUS-TUF-Z790")
+        );
+        report.services.mouse_active = false;
+        assert!(connection_summary(&report).contains("lan-mouse start"));
     }
 }

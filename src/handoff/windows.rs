@@ -1854,7 +1854,7 @@ fn ps_single_quote(s: &str) -> String {
 fn launcher_vbs(exe: &Path) -> String {
     let exe = exe.display().to_string().replace('"', "\"\"");
     format!(
-        "Set sh = CreateObject(\"WScript.Shell\")\r\nsh.Run \"\"\"{exe}\"\" handoff ensure\", 0, False\r\n"
+        "Set sh = CreateObject(\"WScript.Shell\")\r\nsh.Run \"\"\"{exe}\"\" start\", 0, False\r\n"
     )
 }
 
@@ -1873,7 +1873,7 @@ fn write_if_different(path: &Path, text: &str) -> bool {
 fn ensure_shortcuts(launcher: &Path, exe: &Path) -> bool {
     let app = app_dir();
     let script = format!(
-        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $vbs={vbs}; $exe={exe}; $dirs=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); foreach($d in $dirs){{ if($d){{ $p=Join-Path $d 'Start Lan Mouse.lnk'; $s=$w.CreateShortcut($p); $s.TargetPath=Join-Path $env:SystemRoot 'System32\\wscript.exe'; $s.Arguments='\"'+$vbs+'\"'; $s.WorkingDirectory={work}; $s.IconLocation=$exe+',0'; $s.Description='Start Lan Mouse: mouse and keyboard sharing. Tap F1 opens Options.'; $s.Save() }} }}",
+        "$ErrorActionPreference='Stop'; $w=New-Object -ComObject WScript.Shell; $vbs={vbs}; $exe={exe}; $dirs=@([Environment]::GetFolderPath('Desktop'),[Environment]::GetFolderPath('Programs')); foreach($d in $dirs){{ if($d){{ $p=Join-Path $d 'Start Lan Mouse.lnk'; $s=$w.CreateShortcut($p); $s.TargetPath=Join-Path $env:SystemRoot 'System32\\wscript.exe'; $s.Arguments='\"'+$vbs+'\"'; $s.WorkingDirectory={work}; $s.IconLocation=$exe+',0'; $s.Description='Start Lan Mouse: basic mouse and keyboard sharing.'; $s.Save() }} }}",
         vbs = ps_single_quote(&launcher.display().to_string()),
         exe = ps_single_quote(&exe.display().to_string()),
         work = ps_single_quote(&app.display().to_string()),
@@ -1938,6 +1938,22 @@ fn ensure_launcher() {
             let _ = fs::write(&marker, &want);
         }
     }
+}
+
+/// Basic start: stop window handoff, restart a fresh mouse daemon only.
+pub fn start_basic(config: &crate::config::Config) -> Result<(), String> {
+    let config_path = config.config_path().to_path_buf();
+    unregister_autostart();
+    ensure_launcher();
+    kill_processes_named(&["lan-mouse-handoff.exe"]);
+    kill_processes_named(&["lan-mouse.exe", "lan-mouse-windows-x86_64.exe"]);
+    wait_until(|| !mouse_listening(), Duration::from_secs(2));
+    start_mouse_daemon(&config_path);
+    if !wait_until(mouse_listening, Duration::from_secs(5)) {
+        return Err("mouse daemon did not start".into());
+    }
+    log::info!("basic start: mouse daemon only, window handoff off");
+    Ok(())
 }
 
 pub fn ensure(config: &crate::config::Config, cfg: &HandoffConfig) -> Result<(), String> {
@@ -2008,14 +2024,14 @@ pub fn update(config: &crate::config::Config, from: Option<&Path>) -> Result<(),
     let out = Command::new(&dest_handoff)
         .arg("--config")
         .arg(&config_path)
-        .args(["handoff", "ensure"])
+        .arg("start")
         .stdin(Stdio::null())
         .creation_flags(CREATE_NO_WINDOW)
         .output()
-        .map_err(|e| format!("start new handoff ensure: {e}"))?;
+        .map_err(|e| format!("start new Lan Mouse: {e}"))?;
     if !out.status.success() {
         return Err(format!(
-            "handoff ensure failed: {}",
+            "start failed: {}",
             String::from_utf8_lossy(&out.stderr).trim()
         ));
     }
@@ -2028,27 +2044,15 @@ pub fn update(config: &crate::config::Config, from: Option<&Path>) -> Result<(),
         },
         Duration::from_secs(5),
     );
-    let want_handoff = crate::extras::handoff_allowed(config);
-    let handoff_up = if want_handoff {
-        wait_until(
-            || {
-                UdpSocket::bind(("0.0.0.0", cfg.offer_port)).is_err()
-                    && handoff_daemon_exe()
-                        .map(|exe| marker_matches(&config_path, HANDOFF_MARKER, &exe))
-                        .unwrap_or(false)
-            },
-            Duration::from_secs(5),
-        )
-    } else {
-        true
-    };
-    if !mouse_up || !handoff_up {
-        return Err(format!(
-            "new exe copied, but daemons did not start (mouse={mouse_up}, handoff={handoff_up})"
-        ));
+    if !mouse_up {
+        return Err("new exe copied, but mouse daemon did not start".into());
     }
     println!("installed new Lan Mouse build in {}", dest_dir.display());
-    log::info!("installed new Lan Mouse build in {}", dest_dir.display());
+    println!("Mouse and keyboard sharing started. Window handoff and Transfer mode are off.");
+    log::info!(
+        "installed new Lan Mouse build in {} (basic start, handoff off)",
+        dest_dir.display()
+    );
     Ok(())
 }
 

@@ -73,6 +73,7 @@ fn run() -> Result<(), LanMouseError> {
                 Command::TestEmulation(args) => run_async(emulation_test::run(config, args))?,
                 Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
                 Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
+                Command::Start => lan_mouse::start::run(&config).map_err(io::Error::other)?,
                 Command::Handoff(args) => lan_mouse::handoff::run(args, &config)
                     .map_err(|e| io::Error::other(e.to_string()))?,
                 Command::Status(args) => run_async(run_status(config, args))?,

@@ -24,9 +24,9 @@ messages = false
 phone = false
 
 # Shut Lan Mouse off by itself after this many hours with no peer
-# (default: 2, 0 = never). Linux starts mouse sharing at login;
-# Windows starts only when you click Start Lan Mouse.
-idle_shutdown_hours = 2
+# (default: 0 = never). Linux starts mouse sharing at login;
+# Windows starts only when you click Start Lan Mouse or run `lan-mouse start`.
+idle_shutdown_hours = 0
 
 # Largest total copied file size sent automatically, in MiB.
 file_auto_limit_mb = 2048
@@ -50,9 +50,9 @@ release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt" ]
 
 # Remote screens. Add one block per other machine.
 # Position is where that machine sits relative to THIS screen.
-# Example: Windows is to the left of Linux:
-# [[clients]]
-# position = "left"
-# hostname = "WINDOWS-PC-NAME"
-# ips = ["192.168.1.50"]
-# activate_on_startup = true
+# Basics: one peer, screen edges only (no file transfer, window drag, phone or messages).
+[[clients]]
+position = "left"
+hostname = "ASUS-TUF-Z790"
+ips = ["10.0.0.184"]
+activate_on_startup = true

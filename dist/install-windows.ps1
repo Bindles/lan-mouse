@@ -29,8 +29,8 @@ if (-not $Source) {
 
 Write-Host "Installing Lan Mouse from $Source ..."
 # handoff update stops old daemons, copies this exe to both installed names,
-# checks the bytes, starts the new daemons and creates the Start Lan Mouse
-# shortcuts. It never adds a startup entry.
+# checks the bytes, starts basic mouse sharing (window handoff stays off) and
+# creates the Start Lan Mouse shortcuts. It never adds a startup entry.
 & $Source handoff update
 if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $InstallExe -PathType Leaf)) {
   Write-Host 'ERROR: Lan Mouse install failed. Close running Lan Mouse windows and try again.'
@@ -98,6 +98,6 @@ if ($status -and $status.services) {
   Write-Host ("Mouse sharing: {0}" -f $(if ($status.services.mouse_active) { 'on' } else { 'off' }))
 }
 Write-Host 'Start Lan Mouse is on the Desktop and in the Start Menu. Nothing starts at login.'
-Write-Host 'Tap F1 to open Options. Transfer mode and window handoff stay off until you turn them on.'
+Write-Host 'Basic mode: mouse and keyboard sharing only. Window handoff and Transfer mode are off.'
 Write-Host 'No credentials are stored. Pairing and remote install use your current SSH key or WinRM session only.'
 exit 0

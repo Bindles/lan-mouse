@@ -2088,7 +2088,7 @@ fn ensure_launcher() {
         return;
     };
     let launcher = home.join(".local/bin/lan-mouse-start");
-    let script = "#!/bin/sh\nexec \"$HOME/.local/bin/lan-mouse\" handoff ensure\n";
+    let script = "#!/bin/sh\nexec \"$HOME/.local/bin/lan-mouse\" start\n";
     if let Some(dir) = launcher.parent() {
         let _ = fs::create_dir_all(dir);
     }
@@ -2105,7 +2105,7 @@ fn ensure_launcher() {
     let _ = fs::create_dir_all(&apps);
     let desktop = apps.join("lan-mouse-start.desktop");
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Start Lan Mouse\nComment=Start mouse and keyboard sharing. Tap F1: Options (game mode and Transfer mode).\nExec={}\nIcon=input-mouse\nTerminal=false\nCategories=Utility;Network;\nStartupNotify=false\n",
+        "[Desktop Entry]\nType=Application\nName=Start Lan Mouse\nComment=Start basic mouse and keyboard sharing. Stops window handoff and clears Transfer mode.\nExec={}\nIcon=input-mouse\nTerminal=false\nCategories=Utility;Network;\nStartupNotify=false\n",
         launcher.display()
     );
     if fs::read_to_string(&desktop).ok().as_deref() != Some(text.as_str()) {
@@ -2146,6 +2146,27 @@ fn ensure_login_start() {
     let _ = std::process::Command::new("systemctl")
         .args(["--user", "disable", "lan-mouse-handoff.service"])
         .output();
+}
+
+/// Basic start: enable login start, stop window handoff, restart mouse sharing.
+pub fn start_basic(_config: &crate::config::Config) -> Result<(), String> {
+    ensure_launcher();
+    ensure_login_start();
+    let _ = Command::new("systemctl")
+        .args(["--user", "enable", "lan-mouse.service"])
+        .output();
+    let _ = Command::new("systemctl")
+        .args(["--user", "stop", "lan-mouse-handoff.service"])
+        .output();
+    let status = Command::new("systemctl")
+        .args(["--user", "restart", "lan-mouse.service"])
+        .status()
+        .map_err(|e| format!("systemctl: {e}"))?;
+    if !status.success() {
+        return Err("could not start Lan Mouse service".into());
+    }
+    log::info!("basic start: mouse service restarted, window handoff stopped");
+    Ok(())
 }
 
 pub fn ensure(config: &crate::config::Config) -> Result<(), String> {

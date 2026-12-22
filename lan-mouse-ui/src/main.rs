@@ -495,7 +495,7 @@ fn run_handoff_ensure() -> bool {
             .join("lan-mouse"),
     ];
     for exe in candidates {
-        if let Ok(status) = Command::new(&exe).args(["handoff", "ensure"]).status()
+        if let Ok(status) = Command::new(&exe).arg("start").status()
             && status.success()
         {
             return true;
@@ -2559,7 +2559,7 @@ impl Render for SettingsApp {
                                     this.status = if ok {
                                         "Services started".into()
                                     } else {
-                                        "Could not start services. Run lan-mouse handoff ensure.".into()
+                                        "Could not start services. Run lan-mouse start.".into()
                                     };
                                     cx.notify();
                                 })
