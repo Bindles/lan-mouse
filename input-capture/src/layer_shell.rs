@@ -99,7 +99,7 @@ struct Hover {
 /// minimum time between two captures started by motion on the strip: when the
 /// capture is released right away (remote device unreachable), every further
 /// motion would grab and release the pointer again
-const STRIP_RECAPTURE_INTERVAL: Duration = Duration::from_millis(300);
+const STRIP_RECAPTURE_INTERVAL: Duration = Duration::from_millis(1000);
 
 /// whether a relative motion pushes against the screen edge at `pos`
 fn pushes_against_edge(pos: Position, dx: f64, dy: f64) -> bool {
@@ -410,7 +410,10 @@ impl LayerShellInputCapture {
         };
         state.read_guard = Some(read_guard);
 
-        let inner = AsyncFd::new(Inner { queue, state })?;
+        // SAFETY: `Inner` owns the Wayland event queue. Its backend fd stays
+        // open and unchanged for the lifetime of the AsyncFd.
+        let inner =
+            unsafe { AsyncFd::register(Inner { queue, state }) }.map_err(|e| e.into_parts().1)?;
 
         Ok(LayerShellInputCapture(inner))
     }
@@ -550,7 +553,7 @@ impl State {
         // double-buffered and must be committed before the lock is
         // destroyed.
         if let Some(pointer_lock) = &self.pointer_lock {
-            const INSET: f64 = 40.0;
+            const INSET: f64 = 80.0;
             let (hx, hy) = match window.pos {
                 Position::Top => (self.last_surface_x, INSET),
                 Position::Bottom => (self.last_surface_x, -INSET),
@@ -612,7 +615,16 @@ impl State {
         let recently = hover
             .last_capture
             .is_some_and(|t| t.elapsed() < STRIP_RECAPTURE_INTERVAL);
-        if recently || !pushes_against_edge(hover.pos, dx, dy) {
+        // Require a deliberate push, not just jitter or a brush along the edge:
+        // the motion component toward the edge must be large enough to count.
+        const MIN_PUSH: f64 = 4.0;
+        let push = match hover.pos {
+            Position::Left => -dx,
+            Position::Right => dx,
+            Position::Top => -dy,
+            Position::Bottom => dy,
+        };
+        if recently || push < MIN_PUSH || !pushes_against_edge(hover.pos, dx, dy) {
             return;
         }
         hover.last_capture = Some(Instant::now());
@@ -730,7 +742,7 @@ impl Inner {
     }
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 impl Capture for LayerShellInputCapture {
     async fn create(&mut self, pos: Position) -> Result<(), CaptureError> {
         self.add_client(pos);

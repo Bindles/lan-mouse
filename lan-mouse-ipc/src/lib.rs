@@ -57,6 +57,10 @@ pub enum IpcError {
 }
 
 pub const DEFAULT_PORT: u16 = 4242;
+/// Self plus two peers is the supported desk size (3 PCs in total).
+pub const MAX_PEERS: usize = 2;
+/// Largest UTF-8 payload of a PC bus message.
+pub const MAX_MESSAGE_BYTES: usize = 4096;
 
 #[derive(Debug, Default, Eq, Hash, PartialEq, Clone, Copy, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -187,6 +191,47 @@ pub struct ClientState {
     pub peer_commit: Option<[u8; 8]>,
 }
 
+/// One line in the `lan-mouse listen --json` stream. These events never run
+/// code on the receiver; they describe link, file, handoff and text activity.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "type", rename_all = "snake_case")]
+pub enum StreamEvent {
+    Message {
+        from: String,
+        from_ip: String,
+        topic: String,
+        text: String,
+        time: String,
+    },
+    Link {
+        state: String,
+        peer: String,
+    },
+    File {
+        direction: String,
+        from: String,
+        items: u64,
+        bytes: u64,
+    },
+    Handoff {
+        state: String,
+        peer: String,
+        title: String,
+    },
+    /// File transfer progress for the progress card and `listen --json`.
+    /// `state` is `started`, `progress`, `done`, `cancelled` or `failed`.
+    Transfer {
+        direction: String,
+        peer: String,
+        name: String,
+        items: u64,
+        bytes: u64,
+        total: u64,
+        percent: u8,
+        state: String,
+    },
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub enum FrontendEvent {
     /// a client was created
@@ -226,6 +271,12 @@ pub enum FrontendEvent {
     IncomingDisconnected(SocketAddr),
     /// failed connection attempt (approval for fingerprint required)
     ConnectionAttempt { fingerprint: String },
+    /// line for `lan-mouse listen --json`
+    Stream(StreamEvent),
+    /// result of `lan-mouse send` (code 0 is success)
+    SendResult { code: u8, message: String },
+    /// game mode state (true = mouse stays on this PC)
+    GameMode(bool),
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -254,6 +305,10 @@ pub enum FrontendRequest {
     EnableCapture,
     /// request reenabling input emulation
     EnableEmulation,
+    /// set game mode (Some), or ask for its current state (None)
+    SetGameMode(Option<bool>),
+    /// toggle game mode
+    ToggleGameMode,
     /// synchronize all state
     Sync,
     /// authorize fingerprint (description, fingerprint)
@@ -266,6 +321,24 @@ pub enum FrontendRequest {
     UpdateLeaveHook(u64, Option<String>),
     /// save config file
     SaveConfiguration,
+    /// show a short text note on the linked PC(s)
+    Note(String),
+    /// send a typed message to one linked PC, or to the first linked PC
+    SendMessage {
+        to: Option<String>,
+        topic: String,
+        text: String,
+    },
+    /// send files to one linked PC (or all when `to` is None)
+    SendFiles {
+        paths: Vec<String>,
+        to: Option<String>,
+        open: bool,
+    },
+    /// stop the current outgoing file transfer
+    CancelTransfer,
+    /// publish one stream event (used by the handoff helper)
+    PublishEvent(StreamEvent),
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]
@@ -309,6 +382,14 @@ pub fn default_socket_path() -> Result<PathBuf, SocketPathError> {
         .join("Library")
         .join("Caches")
         .join(LAN_MOUSE_SOCKET_NAME))
+}
+
+/// Publish one stream event through the running daemon. Best effort: if the
+/// daemon is down the event is dropped and the caller keeps going.
+pub fn publish_event(event: StreamEvent) {
+    if let Ok((_rx, mut tx)) = try_connect() {
+        let _ = tx.request(FrontendRequest::PublishEvent(event));
+    }
 }
 
 /// Check if a lan-mouse service is already running by probing the IPC socket.

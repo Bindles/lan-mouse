@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lan Mouse Command Center
+Comment=Network and device command center: all PCs, phones, desk messages and local commands
+Exec=/home/bindles/.local/bin/lan-mouse-command-center
+Icon=input-mouse
+Terminal=false
+Categories=Utility;Network;
+StartupNotify=true

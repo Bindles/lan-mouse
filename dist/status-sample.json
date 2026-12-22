@@ -1,0 +1,75 @@
+{
+  "schema": 2,
+  "version": "0.11.0",
+  "host": "bindles-alienware-aurorar13",
+  "os": "linux",
+  "self_fingerprint": "e0:13:a1:f3:19:d3:2a:ea:89:ca:f7:b5:0e:96:19:e1:8c:65:c1:b2:4d:7b:a6:d4:2e:7a:30:c3:6c:42:1d:14",
+  "install": {
+    "exe": "/home/bindles/.local/bin/lan-mouse",
+    "config": "/home/bindles/.config/lan-mouse/config.toml",
+    "cert": "/home/bindles/.config/lan-mouse/lan-mouse.pem",
+    "handoff_config": "/home/bindles/.config/lan-mouse/handoff.toml",
+    "download_dir": "/home/bindles/Downloads/Lan Mouse"
+  },
+  "services": {
+    "mouse_active": true,
+    "handoff_active": true
+  },
+  "peer": {
+    "name": "ASUS-TUF-Z790",
+    "ip": "10.0.0.184",
+    "edge": "left",
+    "active": true,
+    "connected": true,
+    "port": 4242
+  },
+  "peers": [
+    {
+      "name": "ASUS-TUF-Z790",
+      "ip": "10.0.0.184",
+      "edge": "left",
+      "active": true,
+      "connected": true,
+      "port": 4242
+    }
+  ],
+  "input": {
+    "connected": true
+  },
+  "data_link": {
+    "connected": true,
+    "port": 4242
+  },
+  "transfer": {
+    "enabled": true,
+    "clipboard": true,
+    "files": true,
+    "auto_limit_mb": 2048,
+    "download_dir": "/home/bindles/Downloads/Lan Mouse",
+    "state": "idle",
+    "direction": null,
+    "items": 0,
+    "bytes": 0,
+    "path": null
+  },
+  "handoff": {
+    "active": false,
+    "title": null,
+    "peer": "10.0.0.184",
+    "edge": "left",
+    "allow": [
+      "codebuff-freebuff-desktop",
+      "org.omarchy.freebuff",
+      "*freebuff*.exe",
+      "freebuff.exe"
+    ],
+    "offer_port": 4243,
+    "targets": [
+      {
+        "peer": "10.0.0.184",
+        "name": "ASUS-TUF-Z790",
+        "edge": "left"
+      }
+    ]
+  }
+}

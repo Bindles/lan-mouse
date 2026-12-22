@@ -494,8 +494,8 @@ fn spawn_session_daemon(
             Some(token),
             None,
             Some(PWSTR(command_wide.as_mut_ptr())),
-            None, // Process security
-            None, // Thread security
+            None,  // Process security
+            None,  // Thread security
             false, // Inherit handles
             CREATE_UNICODE_ENVIRONMENT | CREATE_NO_WINDOW,
             Some(env_block as *const _),

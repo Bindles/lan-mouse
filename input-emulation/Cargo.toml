@@ -51,7 +51,7 @@ x11 = { version = "2.21.0", features = ["xlib", "xtest"], optional = true }
 ashpd = { version = "0.13.9", default-features = false, features = [
     "remote_desktop",
     "screencast",
-    "tokio",
+    "async-io",
 ], optional = true }
 reis = { version = "0.7.0", features = ["tokio"], optional = true }
 

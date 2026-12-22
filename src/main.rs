@@ -11,13 +11,13 @@ use lan_mouse_cli::CliError;
 #[cfg(feature = "gtk")]
 use lan_mouse_gtk::GtkError;
 use lan_mouse_ipc::{IpcError, IpcListenerCreationError};
+#[cfg(feature = "gtk")]
+use std::process::Child;
 use std::{
     future::Future,
     io,
     process::{self},
 };
-#[cfg(feature = "gtk")]
-use std::process::Child;
 use thiserror::Error;
 use tokio::task::LocalSet;
 
@@ -44,7 +44,10 @@ enum LanMouseError {
 
 fn main() {
     // init logging
-    let env = Env::default().filter_or("LAN_MOUSE_LOG_LEVEL", "info");
+    let env = Env::default().filter_or(
+        "LAN_MOUSE_LOG_LEVEL",
+        "warn,lan_mouse=info,input_capture=info,input_emulation=info",
+    );
     env_logger::init_from_env(env);
 
     #[cfg(windows)]
@@ -65,28 +68,82 @@ fn main() {
 fn run() -> Result<(), LanMouseError> {
     let config = config::Config::new()?;
     match config.command() {
-        Some(command) => match command {
-            Command::TestEmulation(args) => run_async(emulation_test::run(config, args))?,
-            Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
-            Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
-            #[cfg(windows)]
-            Command::Install => lan_mouse::windows::install().map_err(io::Error::other)?,
-            #[cfg(windows)]
-            Command::Uninstall => lan_mouse::windows::uninstall().map_err(io::Error::other)?,
-            #[cfg(windows)]
-            Command::Status => lan_mouse::windows_service::service_status().map_err(io::Error::other)?,
-            #[cfg(windows)]
-            Command::WinSvc => lan_mouse::windows_service::run_dispatch().map_err(io::Error::other)?,
-            Command::Daemon => {
-                // if daemon is specified we run the service
-                match run_async(run_service(config)) {
-                    Err(LanMouseError::Service(ServiceError::IpcListen(
-                        IpcListenerCreationError::AlreadyRunning,
-                    ))) => log::info!("service already running!"),
-                    r => r?,
+        Some(command) => {
+            match command {
+                Command::TestEmulation(args) => run_async(emulation_test::run(config, args))?,
+                Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
+                Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
+                Command::Handoff(args) => lan_mouse::handoff::run(args, &config)
+                    .map_err(|e| io::Error::other(e.to_string()))?,
+                Command::Status(args) => run_async(run_status(config, args))?,
+                Command::Note(args) => run_async(lan_mouse_cli::note(args.text))?,
+                Command::Send(args) => match run_bus(lan_mouse::bus::send(args)) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        eprintln!("{}", e.message);
+                        process::exit(e.code as i32);
+                    }
+                },
+                Command::Listen(args) => match run_bus(lan_mouse::bus::listen(args)) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        eprintln!("{}", e.message);
+                        process::exit(e.code as i32);
+                    }
+                },
+                Command::Messages(args) => lan_mouse::desk::run(args).map_err(io::Error::other)?,
+                Command::Game(args) => {
+                    run_async(
+                        async move { lan_mouse::game::run(args).await.map_err(io::Error::other) },
+                    )?
+                }
+                Command::Extras(args) => lan_mouse::extras::run(args).map_err(io::Error::other)?,
+                Command::Keys(args) => {
+                    run_async(
+                        async move { lan_mouse::keys::run(args).await.map_err(io::Error::other) },
+                    )?
+                }
+                Command::Options(args) => {
+                    lan_mouse::options::run(args).map_err(io::Error::other)?
+                }
+                Command::Hotkey(args) => run_async(async move {
+                    lan_mouse::hotkey::run(args).await.map_err(io::Error::other)
+                })?,
+                Command::Discover(args) => {
+                    lan_mouse::discover::run(&config, args).map_err(io::Error::other)?
+                }
+                Command::Center(args) => lan_mouse::center::run(args).map_err(io::Error::other)?,
+                Command::Phone(args) => {
+                    let dir = config
+                        .config_path()
+                        .parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    lan_mouse::phone::run(args, &dir).map_err(io::Error::other)?;
+                }
+                Command::InstallOn(args) => lan_mouse::install::run_install(&config, args, false)
+                    .map_err(io::Error::other)?,
+                Command::UpdateOn(args) => lan_mouse::install::run_install(&config, args, true)
+                    .map_err(io::Error::other)?,
+                #[cfg(windows)]
+                Command::Install => lan_mouse::windows::install().map_err(io::Error::other)?,
+                #[cfg(windows)]
+                Command::Uninstall => lan_mouse::windows::uninstall().map_err(io::Error::other)?,
+                #[cfg(windows)]
+                Command::WinSvc => {
+                    lan_mouse::windows_service::run_dispatch().map_err(io::Error::other)?
+                }
+                Command::Daemon => {
+                    // if daemon is specified we run the service
+                    match run_async(run_service(config)) {
+                        Err(LanMouseError::Service(ServiceError::IpcListen(
+                            IpcListenerCreationError::AlreadyRunning,
+                        ))) => log::info!("service already running!"),
+                        r => r?,
+                    }
                 }
             }
-        },
+        }
         None => {
             //  otherwise start the service as a child process and
             //  run a frontend
@@ -130,6 +187,18 @@ fn run() -> Result<(), LanMouseError> {
     Ok(())
 }
 
+fn run_bus<F>(f: F) -> Result<(), lan_mouse::bus::BusError>
+where
+    F: Future<Output = Result<(), lan_mouse::bus::BusError>>,
+{
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_io()
+        .enable_time()
+        .build()
+        .expect("tokio runtime");
+    runtime.block_on(LocalSet::new().run_until(f))
+}
+
 fn run_async<F, E>(f: F) -> Result<(), LanMouseError>
 where
     F: Future<Output = Result<(), E>>,
@@ -147,17 +216,33 @@ where
 
 #[cfg(feature = "gtk")]
 fn start_service() -> Result<Child, io::Error> {
-    let child = process::Command::new(std::env::current_exe()?)
+    let child = process::Command::new(lan_mouse::current_exe()?)
         .args(std::env::args().skip(1))
         .arg("daemon")
         .spawn()?;
     Ok(child)
 }
 
+async fn run_status(config: Config, args: config::StatusArgs) -> Result<(), io::Error> {
+    lan_mouse::status::run(&config, args)
+        .await
+        .map_err(io::Error::other)
+}
+
 async fn run_service(config: Config) -> Result<(), ServiceError> {
     let release_bind = config.release_bind();
     let config_path = config.config_path().to_owned();
+    let phone_enabled = config.phone_enabled();
+    #[cfg(windows)]
+    lan_mouse::handoff::windows::write_daemon_marker(&config_path);
     let mut service = Service::new(config).await?;
+    #[cfg(windows)]
+    if let Err(e) = lan_mouse::hotkey::start_windows_listener() {
+        log::warn!("could not start the Windows F1 listener: {e}");
+    }
+    if let Some(dir) = config_path.parent() {
+        lan_mouse::phone::spawn_server(dir, phone_enabled);
+    }
     log::info!("using config: {config_path:?}");
     log::info!("Press {release_bind:?} to release the mouse");
     service.run().await?;

@@ -4,6 +4,7 @@ use std::{
     collections::HashMap,
     fs, io,
     path::{Component, Path, PathBuf},
+    time::Instant,
 };
 
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -69,9 +70,15 @@ fn walk(path: &Path, rel: String, out: &mut Outgoing) -> io::Result<()> {
 }
 
 /// Stream all files of a batch over a link. Returns false if cancelled or
-/// the link went away.
-pub(crate) async fn send(link: &LinkSender, batch: u64, out: &Outgoing) -> bool {
+/// the link went away. `on_progress` is called with the total bytes sent so far.
+pub(crate) async fn send(
+    link: &LinkSender,
+    batch: u64,
+    out: &Outgoing,
+    mut on_progress: impl FnMut(u64),
+) -> bool {
     let mut buf = vec![0u8; CHUNK];
+    let mut sent = 0u64;
     for (index, (entry, src)) in out.entries.iter().zip(&out.sources).enumerate() {
         if entry.dir {
             continue;
@@ -101,6 +108,8 @@ pub(crate) async fn send(link: &LinkSender, batch: u64, out: &Outgoing) -> bool 
             if link.send_bulk(frame).await.is_err() {
                 return false;
             }
+            sent += want as u64;
+            on_progress(sent);
         }
     }
     link.send_bulk(Frame::new(Header::FilesEnd { batch }))
@@ -157,6 +166,14 @@ pub(crate) struct Incoming {
     pub total: u64,
     /// local clipboard generation when the batch started
     pub clip_generation: u64,
+    /// open the received roots on this PC when the batch completes
+    pub open: bool,
+    /// bytes received so far in this batch
+    pub received: u64,
+    /// last time progress was reported to the progress card
+    pub last_progress: Instant,
+    /// last reported percent
+    pub last_percent: u8,
 }
 
 impl Incoming {
@@ -165,6 +182,7 @@ impl Incoming {
         entries: Vec<FileEntry>,
         total: u64,
         clip_generation: u64,
+        open: bool,
     ) -> io::Result<Self> {
         let invalid = |msg: &str| io::Error::new(io::ErrorKind::InvalidData, msg.to_owned());
         if entries.iter().map(|e| e.size).sum::<u64>() != total {
@@ -206,6 +224,10 @@ impl Incoming {
             current: None,
             total,
             clip_generation,
+            open,
+            received: 0,
+            last_progress: Instant::now(),
+            last_percent: 0,
         })
     }
 
@@ -231,6 +253,7 @@ impl Incoming {
         if *written > size {
             return Err(invalid("file larger than announced"));
         }
+        self.received += data.len() as u64;
         file.write_all(data).await
     }
 
@@ -309,6 +332,30 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn discard_removes_partial_files() {
+        let base = std::env::temp_dir().join(format!("lm-partial-{}", std::process::id()));
+        let src = base.join("src");
+        let dst = base.join("dst");
+        let _ = fs::remove_dir_all(&base);
+        fs::create_dir_all(src.join("folder")).unwrap();
+        fs::write(src.join("folder/a.txt"), b"hello").unwrap();
+        fs::write(src.join("folder/b.txt"), b"world").unwrap();
+        let out = collect(&[src.join("folder")]).unwrap();
+        let mut inc = Incoming::begin(&dst, out.entries.clone(), out.total, 0, false).unwrap();
+        let idx = out
+            .entries
+            .iter()
+            .position(|e| e.path.ends_with("a.txt"))
+            .unwrap() as u32;
+        inc.data(idx, b"hel").await.unwrap();
+        let root = inc.roots[0].clone();
+        assert!(root.exists());
+        inc.discard();
+        assert!(!root.exists(), "partial root must be removed");
+        let _ = fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
     async fn roundtrip_folder() {
         let base = std::env::temp_dir().join(format!("lm-files-{}", std::process::id()));
         let src = base.join("src");
@@ -323,7 +370,7 @@ mod tests {
         let out = collect(&[src.join("folder"), src.join("big.bin")]).unwrap();
         assert_eq!(out.total, 5 + big.len() as u64);
 
-        let mut inc = Incoming::begin(&dst, out.entries.clone(), out.total, 0).unwrap();
+        let mut inc = Incoming::begin(&dst, out.entries.clone(), out.total, 0, false).unwrap();
         let mut buf = vec![0u8; CHUNK];
         for (i, (e, s)) in out.entries.iter().zip(&out.sources).enumerate() {
             if e.dir {
@@ -344,7 +391,7 @@ mod tests {
         assert_eq!(fs::read(dst.join("big.bin")).unwrap(), big);
 
         // a second copy gets new names instead of overwriting
-        let inc2 = Incoming::begin(&dst, out.entries.clone(), out.total, 0).unwrap();
+        let inc2 = Incoming::begin(&dst, out.entries.clone(), out.total, 0, false).unwrap();
         assert!(inc2.roots.contains(&dst.join("folder (2)")));
         assert!(inc2.roots.contains(&dst.join("big (2).bin")));
         let _ = fs::remove_dir_all(&base);

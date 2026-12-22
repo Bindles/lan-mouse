@@ -1,0 +1,214 @@
+# Lan Mouse 1.0 - card task list
+
+Goal: two PCs feel like one desk. Zero setup at login, one gesture to move a
+window or the pointer, one click to send a window home, and no silent failures.
+Then, only when 1.0 is finished and polished: one-click setup, a 3rd PC, and a
+tiny bus for other tools. Full task detail: `dist/SPEC-V2.md`.
+
+Legend: `[x]` done, `[~]` built, needs a real two-PC check, `[ ]` next.
+
+## Workflow roadmap (2026-12-21) - user priority order
+
+Goal: use one mouse and keyboard on both PCs with little friction. Linux
+starts on its own at login. Windows starts with one click. F1 locks the mouse
+for games, and F1 hold turns on rare extras. Work from top to bottom.
+
+### P0 - Urgent for daily work
+
+| | Task | State |
+|---|---|---|
+| `[~]` | Mouse and keyboard sharing on both PCs | Linux mouse service is active and listening on 4242. Peer `ASUS-TUF-Z790` `10.0.0.184` connected and stable after the 2026-12-21 20:00 UTC rebuild (data link up, no drops in the 3+ minute check). Install the new Windows exe `d7c6682a...` to match. |
+| `[~]` | Linux auto-start at login | `lan-mouse.service` enabled in `graphical-session.target.wants`; `lan-mouse-handoff.service` stays disabled. Mouse sharing is running now. Login and reboot check pending. |
+| `[x]` | Start Lan Mouse click on Linux | App launcher entry runs `lan-mouse-start` then `lan-mouse handoff ensure`. Live test: started mouse service and connected the peer. |
+| `[~]` | Windows manual start only | Windows has no Run key, Startup folder or Task Scheduler entry. New exe creates **Start Lan Mouse** on Desktop and Start Menu and adds F1 handling. Needs copy, `handoff update`, and live check on Windows. |
+| `[~]` | F1 tap: lock mouse to this PC (game mode) | Global F1 tap toggles game mode and refuses incoming control. Linux hotkey path tested on/off 2026-12-21; Windows hook built, physical F1 check pending. |
+| `[~]` | F1 hold: Transfer mode off/on | Hold F1 about 0.65 s toggles Transfer mode (extras): file and process/window drag, desk messages and phone page; handoff service starts and stops with it. Off by default. Linux tested 2026-12-21; Windows live check pending. |
+| `[~]` | F1 long hold: Options panel | Hold F1 about 1.8 s opens Options (`lan-mouse options`): Game mode (lock mouse to this PC until turned off), Transfer mode (file and process dragging opt-in from the same menu), drag process settings (JPEG quality, FPS, allowed apps), and links to Advanced settings, key sheet and Command Center. The 650 ms toggle is undone before the panel opens. Linux GTK window built and live checked (screenshot `dist/screenshot-options-linux.png`); Windows live check pending. |
+| `[x]` | Safety defaults | Clipboard on by default. Extras off by default. Idle shutdown after 2 hours. No Windows login autostart. |
+| `[~]` | Install new Windows build | New exe `dist/lan-mouse-windows-x86_64.exe` (7,672,832 bytes, SHA256 `d7c6682ab77b65fffe0ae010a3eab76c78d6a4f172d18c261b5c82a99ab20749`, built 2026-12-22 01:00 UTC) includes F1 tap/hold and Options wording. Copy it and run `handoff update` once; live check of Start Lan Mouse, F1 tap and F1 hold is pending. WinRM from Linux has no WSMan client, SSH 22 is closed and SMB 445 denies access. |
+
+### P1 - Next (workflow extras when needed)
+
+| | Task | State |
+|---|---|---|
+| `[~]` | Drag a file to the edge | Built on Linux with drop tab and progress card. Needs a real two-PC drag check. |
+| `[~]` | Drag a process/window to the other PC | Built: hold F1 and drag an allowed window to the facing edge, then **Send back**. Needs a real two-PC drag check. |
+| `[~]` | Drop files on a viewer | Built. Needs a real two-PC check. |
+| `[~]` | Real game session check | Test F1 tap with Fortnite and confirm the mouse stays on this PC. |
+| `[ ]` | Reboot test on both PCs | Confirm Linux starts mouse sharing at login, Windows stays off until **Start Lan Mouse**, and F1 works on both PCs. |
+
+### P2 - Later (less used, stay opt-in)
+
+| | Task | State |
+|---|---|---|
+| `[~]` | Desk messages and phone page | Built and tested on Linux; phone page needs port 8787 open and a live phone check. |
+| `[~]` | Third PC (3 max) | Core built; live check with PC3 `10.0.0.168` pending. |
+| `[~]` | Remote install and update (`install-on`, `update-on`) | Built; Windows transport limit from Linux; live check pending. |
+| `[~]` | Tiny PC bus for other tools | Built on Linux and Windows; BuffDeck consumer pending. |
+| `[~]` | Settings and Command Center look check | New labels built; visual look check pending. |
+
+## Release shape (user goal, 2026-12-17)
+
+Lan Mouse ships as a one-click installer. Run it once on a PC: it finds the
+network state and the devices on it. From that PC you can install Lan Mouse
+on any PC next to you without touching that PC. After that, the PCs work as
+one desk. Other apps can use the same link, e.g. BuffDeck can share windows
+and send prompts from one PC to another.
+
+What is built vs missing:
+
+- Built (dev CLI + Linux UI): `discover --json` finds PCs and network state;
+  `install-on` / `update-on` copy, pair and start Lan Mouse on a remote PC;
+  Linux settings app has the **PCs on your network** card and a **Control
+  center** card for devices, network and local commands; `lan-mouse center
+  [--json]` prints the same local summary.
+- Missing for a real release: a single package per OS to run once on a fresh
+  PC (no dev repo, no cargo); a no-channel path for a fresh target PC (copy
+  one line or one file, or an open admin channel); Windows settings app /
+  installer; keyring for admin credentials; signed builds and a 1.0 tag (on
+  user go). Discovery, install-on/update-on, the 3-PC cap, per-edge handoff
+  targets, the desk map, and the tiny PC bus (`send` / `listen --json`) are
+  built; live checks remain.
+
+## Card 1 - Always on
+
+| | Task | Notes |
+|---|---|---|
+| `[~]` | Auto-start on Linux only | Linux mouse service is enabled at graphical login (`graphical-session.target.wants`). Windows stays manual: no Run key, Startup folder or Task Scheduler entry. Live login/reboot check pending. |
+| `[x]` | One-command repair | `lan-mouse handoff ensure` enables Linux login start, starts missing services, and refreshes the **Start Lan Mouse** launcher. On Windows it removes old login entries and starts the mouse daemon only. |
+| `[~]` | Mouse daemon keeper | The Windows handoff watcher restarts the mouse daemon if port 4242 is down. Stuck-Ctrl fix 2026-12-18: Linux skips edge capture when the peer link is down or the left button/drop tab is active. New Windows build blocks edge capture while Ctrl, Shift, Alt or Win is held or the left button is down; it passes local key-up for keys pressed before capture (no held Ctrl), tells the daemon to release the peer on rescue hotkey `Ctrl+Shift+Alt+Win` or a full queue, auto-releases capture on link loss or no Ack (1.5 s), and releases all emulated keys on peer leave. Linux build `28fa720b...` installed 20:40 UTC. Windows exe `fc8bca7e...` sent 20:49 UTC as `lan-mouse-windows-x86_64.exe`; install and live check pending. |
+| `[~]` | Reconnect handoff link | Source keeps the window hidden and accepts a reconnect for 30 s after a link drop. Viewer shows "Reconnecting..." and retries for 35 s. Linux fullscreen restore, stop-restore and stale headless cleanup fixed 2026-12-18; real drop check pending (FIN-07). |
+| `[x]` | Visible status | Settings window opens in a simple view: one status card, a **Desk map** card (this PC in the middle, paired PCs on their edges with online/paused/offline state), a **Control center** card (device manager, network manager, command center), **PCs on your network**, one **Fix connection** button, and **Advanced** for fingerprints, devices, handoff settings and the task list. |
+
+## Card 2 - Window handoff
+
+| | Task | Notes |
+|---|---|---|
+| `[x]` | F1-drag sends window | Hold F1 and push an allowed window to the facing edge, or use `handoff send`. |
+| `[x]` | Plain drag keeps window home | Drag an allowed window to the edge without F1; the window stays on this PC. A window is never sent by mistake. |
+| `[x]` | Terminal and workflow windows | Allow list includes Freebuff, BuffDeck and common Linux and Windows terminal apps. A terminal can move both ways; type a command in the viewer and send it back. |
+| `[~]` | Smooth two-way viewer | Linux viewer keeps one latest frame (no frame backlog), input bursts merge pointer moves, and reconnect tries reset after a long session. Linux source releases held keys on link loss. Windows viewer gets a Close button on a final link error. Live two-way terminal check pending. (FIN-06, FIN-07) |
+| `[x]` | Viewer input | Keyboard, pointer, wheel and clicks work in the viewer. Keys release when focus leaves and when a viewer or link closes, so no key stays held. Linux viewer converts GTK keycodes to evdev keycodes correctly. |
+| `[x]` | Send back | One click hides the viewer and restores size, place and focus. |
+| `[x]` | Errors restore window | Any link or decode error gives the window back; no black frames, no loss. |
+| `[x]` | Both ways | Linux to Windows and Windows to Linux, tested end to end. |
+
+## Card 3 - Files and clipboard
+
+| | Task | Notes |
+|---|---|---|
+| `[x]` | Clipboard share | Text, rich text, images and copied files work between the PCs. Files go over the TLS data link on TCP 4242. |
+| `[~]` | Drag a file to the edge | Linux built 2026-12-18: hold the left mouse button near the facing edge to open the drop tab. The tab does not take focus or move during the drag; normal edge crossings and window drags do not open it. Capture is blocked while the left button is held or the drop tab is armed, so a drag cannot cross the edge by accident. Dropping sends with one progress card (name, size, percent, Cancel). Live: 40 MB send and 0/40/65/96/100% progress lines; real drag-to-edge check on both PCs pending. (FIN-04) |
+| `[~]` | Drop files on a viewer | Linux GTK viewer accepts dropped files, sends them back to the source IP with `open: true`, opens them there and removes partial files on cancel. Built; two-PC check pending. (FIN-05) |
+| `[x]` | Safe file names | Folders and files keep their names; spaces and non-English names are percent-encoded in file URIs. Existing names get ` (2)`. Linux shows a desktop note when files arrive. |
+
+## Card 4 - Controls and polish
+
+| | Task | Notes |
+|---|---|---|
+| `[~]` | One viewer look | Linux GTK and Windows viewer share the same dark header: app title, source PC, big Send back button, "Connecting", "Reconnecting" and error states. Linux viewer coalesces frames (max 200 updates per GTK tick, paints newest) and unsets fullscreen before moving, to avoid `Application Not Responding`. Linux screenshots taken 2026-12-18 (simple view, viewer Reconnecting, progress card); Windows viewer screenshot and human look check pending. (FIN-06) |
+| `[x]` | One settings window | Simple view by default: connection state, other PC, one **Fix connection** button and clear handoff hint. Technical details and the Road to 1.0 cards sit under **Advanced**. |
+| `[x]` | Where map and app bridge | The settings **Desk map** shows up to 3 paired PCs by edge and state (desktop map with `remove` in Advanced). `lan-mouse status` shows install paths, daemons and the PC edge map. `status --json` (schema 2), `note "text"`, `send` and `listen --json` let other apps read state and talk over the existing link. |
+| `[ ]` | Pair with one code | Replaced by SETUP-01 and SETUP-04: discovery on UDP 4243 plus one-click pair in the manager. |
+| `[~]` | English text in ASD-STE100 style | No logs or jargon in the main window. Simple view text shortened 2026-12-18; human read check pending. (FIN-06) |
+
+## Card 5 - Testing and release
+
+| | Task | Notes |
+|---|---|---|
+| `[x]` | Loopback and smoke test | Scripted check on Linux (14/14) plus a two-PC script for services, ports, link, config and peer (Windows 12/12). Linux handoff loopback passed 2 clean runs (Hello, JPEG frame, hidden focus, typed key reached the terminal, Send back restored the window). Human checks cover drag, type, click, scroll, Send back and reconnect. (FIN-02) |
+| `[x]` | Release size | Windows exe stays 6-7 MB, no console window, no admin needed after the one-time firewall rules. |
+| `[ ]` | Installer and readme | Readme with screenshots. (FIN-08, SETUP-08) |
+| `[ ]` | Reboot test and 1.0 tag | Both directions pass the full list after a reboot on both PCs, then tag version 1.0. (FIN-08) |
+
+## Card 6 - Finish and polish 1.0 (GATE - starts now, blocks cards 7-9)
+
+Full detail in `SPEC-V2.md` section 1. One row per feature must pass on both
+real PCs. No new feature work starts before this card is closed.
+
+| | Task | Notes |
+|---|---|---|
+| `[~]` | FIN-01 Install current Windows build | Build `5a2f3469...` installed 2026-12-18 00:38 UTC; `status --json` prints schema 2 on Windows. New build `09b47cbe...` (7,361,024 bytes; Ctrl-gated handoff, stuck-Ctrl key-up fix, drag/modifier capture block, release-peer rescue, link/no-ack auto-release, `handoff update`, daemon build markers, stale-daemon auto-restart, duplicate Enter gate, deleted-binary fallback) built 21:34 UTC and sent 21:33:56 UTC as `lan-mouse-update-20261218-2134.exe` + `Install-Lan-Mouse-20261218-2134.cmd` in `Downloads\Lan Mouse\`. The `fc8bca7e...` exe sent 20:49 UTC was never loaded on Windows (daemon from 20:40:46 UTC stayed up). Install and live check pending. Earlier `457b5f04...` (rescue) and `6e4aca10...` (ctrl) are superseded. |
+| `[x]` | FIN-02 Two-PC check scripts and results | `scripts/two-pc-check.sh` + `.ps1`; `dist/TEST-RESULTS.md` row per check. Linux script passes 14/14; Windows script passes 12/12. |
+| `[x]` | FIN-03 Fix failures | Windows process check fixed (`lan-mouse.exe ... handoff` command line); script passed 12/12. Stuck-input incident 2026-12-18: Linux skips edge grab when link is down or left button/drop tab is active; Linux viewer coalesces frames. Stuck-Ctrl fix 2026-12-18: Windows hook passes key-up for keys pressed before capture, blocks edge capture while Ctrl or left button is held, rescue hotkey and full queue release the peer, capture auto-releases on link loss or no Ack, Windows emulation releases all held keys on leave. Recurrence 21:10 UTC: stale Windows daemon never restarted after the exe was replaced, and Linux services ran a replaced `(deleted)` binary (handoff viewer spawn failed). Added `current_exe()` deleted-binary fallback, Linux `handoff ensure` restart of deleted services, Windows `handoff update` with byte check and build markers, stale-daemon auto-restart, and `EnterGate` duplicate `Enter` guard with unit test. Loopback handoff test passed 2 clean runs. See `dist/TEST-RESULTS.md`. |
+| `[~]` | FIN-04 File drag to the edge | Linux drop tab and progress card built; live 40 MB send at 84.9 MiB/s with progress lines; tab opens only while the left mouse button is held near the facing edge and does not take focus. Real drag-to-edge and Cancel click checks pending. |
+| `[~]` | FIN-05 Drop files on a viewer | GTK viewer drop sends files back to source and opens them; no duplicate paths per drop; partial files removed on cancel. Built; two-PC check pending. |
+| `[~]` | FIN-06 Viewer and settings look check | Linux screenshots taken 2026-12-18: simple view fits at default size, viewer Reconnecting state, borderless progress card. Settings now adds a **Desk map** card and multi-PC hints; UI rebuild `3a413c34...` compiled and installed, look check after the map change pending. Task list synced to ROADMAP.md. Windows viewer screenshot and human look check pending. |
+| `[ ]` | FIN-07 Reconnect and held-key check | Link drop mid-viewer reconnects or restores; no stuck key. Capture now auto-releases on link loss or no Ack (1.5 s); link drop test pending. |
+| `[ ]` | FIN-08 Reboot test and 1.0 tag | Full checklist after cold reboot on both PCs; tag on user go. |
+
+## Card 7 - One-click setup and manager (after 1.0)
+
+Full detail in `SPEC-V2.md` section 2. Manager lists PCs on the LAN (probe on
+existing UDP 4243 + neighbor table) and sets up a chosen PC in one click: copy
+binary, autostart, firewall, services, pair both ways, edge map. Fresh PC uses
+SSH (Linux) or WinRM/SMB (Windows) with credentials kept in the OS keyring;
+one-time ask. No new LAN port.
+
+| | Task | Notes |
+|---|---|---|
+| `[x]` | SETUP-01 Discovery probe and CLI | `lan-mouse discover --json`; `lm-discover-1` / `lm-here-1` on UDP 4243; neighbor-table IPs as not installed. Live check finds both PCs after Windows update. |
+| `[x]` | SETUP-02 Public fingerprint in status JSON | `self_fingerprint` field; no secrets. Built and tested; live on Linux and Windows schema 2 status; `dist/status-sample.json` updated. |
+| `[~]` | SETUP-03 Remote install transport | `install-on` / `update-on`: SSH adapter (Linux), WinRM adapter (Windows, needs `pwsh`); idempotent. Built; fake-transport tests pass. Linux limit found 2026-12-18: pwsh 7.7.1 on Linux has no WSMan client, SSH 22 is closed on Windows, SMB 445 needs credentials; clear error added before a WinRM copy when WSMan is missing; real check needs a Windows manager PC or OpenSSH on Windows. |
+| `[~]` | SETUP-04 One-click pair from manager | Both configs written, edge set, no fingerprint typed. Built into `install-on`; real two-PC check pending (blocked by SETUP-03 transport limit from Linux). |
+| `[~]` | SETUP-05 Manager PCs view | Simple view lists PCs with state; one button Install / Update; Scan network. Built; UI look check pending. |
+| `[~]` | SETUP-06 Firewall and autostart helper | Install writes systemd units / runs `handoff ensure`; adds missing 4242/4243 rules with `sudo -n` or prints one manual rule; Windows adds private-profile rules. Built; live check pending. |
+| `[~]` | SETUP-07 One-click update | `update-on` pushes this build, restarts, reports result. Built; live check pending (blocked by SETUP-03 transport limit from Linux). |
+| `[~]` | SETUP-08 Safety and docs | No secrets in reply/config; fake CLI tests; SETUP.md has the contract and BuffDeck hook. Keyring storage and 3-PC cap line still open (no password is stored today - SSH keys/WinRM session only). |
+
+## Card 8 - Third PC, 3 max (after card 7)
+
+Full detail in `SPEC-V2.md` section 3. 3 PCs in total: self + 2 peers.
+Planned desk: Windows `10.0.0.184` (left) - Linux `10.0.0.157` (middle) - PC3 `10.0.0.168` (right, i5-11400, RTX 3050).
+
+| | Task | Notes |
+|---|---|---|
+| `[~]` | PC3-01 Cap at 3 PCs | Built: daemon and `cli add-client` refuse a 4th PC, `install-on` refuses a new 4th, config load warns and keeps 2; unit test passes. Live 4th-PC check pending. |
+| `[~]` | PC3-02 Per-edge handoff target | Built: one target per edge (max 2) from client position, old `peer_ip`/`edge` defaults, watcher on all target edges, source name in offers, viewer any authorized peer, Send back to source; unit tests pass. Live check pending. |
+| `[~]` | PC3-03 Three-way clipboard and files | Built: clipboard suppresses echo, copied files go to every linked PC once, received-file note names sender, note/message names sender. Unit tests pass; 3-PC live check pending. |
+| `[x]` | PC3-04 Status schema 2 | Built: schema 2, `peers[]`, `peer`, `handoff.targets[]`, `self_fingerprint`; sample JSON and two-pc-check accept 1 and 2; unit test passes; live schema 2 on Linux and Windows. |
+| `[~]` | PC3-05 Manager map for 3 PCs | Built in `lan-mouse-ui`: **Desk map** card puts this PC in the middle, paired PCs on their edges with online/paused/offline state, and simple hints for up to 3 PCs; remove stays in Advanced. UI build `3a413c34...` compiled and installed 20:49 UTC. Live 3-PC look and remove check pending. |
+| `[ ]` | PC3-06 Three-PC real test | Full checklist in `dist/TEST-RESULTS.md` with PC3 `10.0.0.168` on the right; no synthetic input on Windows. PC3 was offline/not installed at 20:49 UTC. |
+
+## Card 9 - Tiny PC bus (after card 8)
+
+Full detail in `SPEC-V2.md` section 4. Go-like simple: one binary, two
+commands, JSON lines, exit codes, no new port, no SDK.
+
+```text
+lan-mouse send --to <pc> --topic <name> [text]
+lan-mouse listen --json [--topic <name>] [--once] [--timeout <sec>]
+```
+
+| | Task | Notes |
+|---|---|---|
+| `[x]` | BUS-01 Message frame | Built: `Header::Message { topic, text }`, 4096-byte limit on send and receive, existing TLS link, `note` shortcut; proto round-trip and bus tests pass; live Linux <-> Windows messages arrive with non-English text; 4097-byte send exits 4 and link stays up. |
+| `[x]` | BUS-02 `send` and `listen --json` | Built: stream of message, link, file and handoff lines; `--topic`, `--once`, `--timeout`, SIGINT/SIGTERM/closed-stdin clean exit; live listener on Linux got Windows send and Windows listener got Linux send, both exit 0. |
+| `[~]` | BUS-03 Peer targeting | Built: `--to` name, IP, client id or fingerprint; exit 3 with known PC list; no `--to` uses first linked peer. Live two-PC pass by name and IP; 3-PC check pending (PC3-06). |
+| `[x]` | BUS-04 Short docs and 3 examples | Built: `dist/BUS.md` wire contract, limits, exit codes and Bash, Python and Go snippets (listener on receiving PC, sender on the other PC); INTEGRATION updated. Go 1.27.5 installed; Go snippets `go build` and `go vet` pass; Bash and Python syntax-checked; live two-PC listener/send passes both ways. |
+| `[ ]` | BUS-05 BuffDeck consumer | BuffDeck reads `listen --json`; absent case stays quiet. |
+
+## Card 10 - Control center (device manager, network manager, commands)
+
+| | Task | Notes |
+|---|---|---|
+| `[x]` | CC-01 Control center | Device manager, network manager and command runner in Settings; no new service. Linux Settings adds a **Control center** card with three columns: **Device manager** (OS, kernel, CPU/load/temp, memory, GPU, disk use, USB devices, sensors), **Network manager** (IP, interface, gateway, DNS, Wi-Fi name/signal, interface list; **Copy IP**, **Scan PCs**, **Ping gateway**), **Command center** (quick **Status**, **Network**, **Disk**, **Services** buttons and a local command box with 15 s stop and **Copy output**), plus **Open Command Center**. Rust reads `/proc` and `/sys`; no new service, port or network traffic. CLI: `lan-mouse center [--json]`. Live look check passed 2026-12-18 22:15-22:20 UTC (screenshot `dist/screenshot-ui-simple-linux.png`); UI `41c44ed9...` rebuilt 22:26 UTC; Linux binary `0faa80b7...` adds the discovery gateway filter and phone discovery. Final totals: 10 command-center tests and 8 discover tests. |
+| `[x]` | CC-02 Command Center app | `lan-mouse-command-center` is a small GTK4 window (908,080 bytes, SHA256 `6ae5127d...`) that lists this PC, paired PCs, other PCs and phones on the LAN in one list; `discover` leaves the router (default gateway) out. Each PC row has **Copy IP**, **Ping** and, when it applies, **Install**, **Update** or **Repair**; phone rows show **On Wi-Fi** with **Find**, **Copy IP** and **Ping** (see CC-04). Header buttons include **Game mode [F1]** (see CC-06); desk buttons: **Scan all**, **Ping all**, **Update all**, **Repair this PC** and **Phone page** (see CC-04); the **Desk messages** card sends one message to every linked PC and the phone page (see CC-05). The same window holds **This PC - device manager**, **Network manager** and **Command runner** (quick commands, local command box with 15 s stop, **Copy output**), refreshes every 2 s and scans the LAN every 20 s or on **Scan all**. It calls the existing `lan-mouse` commands and opens no port of its own; the daemon's phone page (CC-04) listens on TCP 8787. Open from the app launcher entry `lan-mouse-command-center.desktop`, from **Open Command Center** in Settings, or run `lan-mouse-command-center`. A second launch focuses the open window. 15 unit tests pass; `cargo fmt --check` clean; original live check 2026-12-18 22:50-23:05 UTC: window 1160x880 viewed (`dist/screenshot-command-center-linux.png`), **Ping all** ran (5 of 6 replied, phone included), **Update all** ran and reported the WinRM WSMan limit, note bus send exit 0, one window after a second launch. |
+| `[x]` | CC-03 Phones and LAN devices | `lan-mouse discover` finds phones and other Wi-Fi devices with no app or setup on the phone: a quick UDP-triggered ARP sweep of the local /24, mDNS name lookup through Avahi when present, network-card maker lookup from the system OUI file, and a private-Wi-Fi-address check. The sweep, Lan Mouse probe, mDNS and ssh/WinRM/SMB checks run in parallel; installed `discover` takes about 0.6 s. Phone rows show name, OS (Android/iOS when known) and maker; the router stays hidden. 8 discover tests (4 new: neighbor parse, subnet/sweep, OUI line, phone/PC classification) and 10 command-center tests pass. Live: Android phone `10.0.0.149` `Android BJ6M01SD` found and shown; `.232` winrm/smb; `.168` LAN device; `lan-mouse` `0faa80b7...` (11,925,784 bytes). |
+| `[x]` | CC-04 Phones first-class: Find and phone-to-PC prompts | **Find:** every phone row has a blue **Find** button that opens the phone's built-in finder page in the browser on this PC (Android -> `https://www.google.com/android/find`, iOS/iPadOS -> `https://www.icloud.com/find`). The phone must be online, signed in, and have Find My Device / Find My on. Lan Mouse has no app on the phone, so it cannot force a loud ring or read GPS by itself; the finder page plays the sound or shows the map. **Phone page:** the `lan-mouse` daemon serves a small dark mobile page at `http://<lan-ip>:8787/<token>/` (new LAN listener TCP 8787; token in `~/.config/lan-mouse/phone.toml`, mode 0600, 16 hex; fields `port`, `token`, optional `agent`). `lan-mouse phone [--json]` prints link, port and agent label. On the page, type a prompt and press **Send prompt**: it posts to `/<token>/send`, rate limit 8/min, max 2000 bytes, empty rejected, wrong token 404; success returns 303 to `?sent=1`. With `agent = ""` on Omarchy it runs `omarchy agent prompt <text>` (default agent, here `freebuff`); a custom `agent` is program + args with the prompt as the last arg; config reloads on each request. Command Center has a **Phone page** button: the dialog shows a QR code (`qrencode`), link, agent line, **Copy link**, **Open on this PC**, **Close**, and a yellow UFW hint `sudo ufw allow 8787/tcp` when UFW is on without a TCP rule. **Tests/builds:** 10 phone tests (new), 12 command-center tests and 8 discover tests pass; `cargo fmt --check` clean; `dist/lan-mouse-linux-x86_64` 11,978,072 bytes SHA256 `0b46a75a...`; `dist/lan-mouse-command-center` 871,832 bytes SHA256 `e13653c9...`; installed copies match; services active, peer connected. **Live:** TCP 8787 listening under the daemon; page GET 200, wrong token 404, favicon 204; POST with a temp agent script delivered Unicode text intact (`hello from phone 你好 & fix build`), empty and 2100-byte prompts 400, wrong-token POST 404; page restored to Omarchy default agent; screenshots viewed `dist/screenshot-phone-page-linux.png`, `dist/screenshot-command-center-linux.png` (Find and Phone page buttons), `dist/screenshot-phone-dialog-linux.png` (QR, link, firewall hint). **Not checked:** a real phone over Wi-Fi while UFW has no TCP 8787 rule (run `sudo ufw allow 8787/tcp` once; sudo needs a password), a real Omarchy agent launch, and live Find/browser, Copy link and Open on this PC clicks. Windows exe unchanged (`09b47cbe...`). |
+
+| `[x]` | CC-05 Finished Command Center and desk message flow | **One flow for all devices:** the daemon appends every sent and received `note` to a mode-0600 feed `~/.local/share/lan-mouse/desk-messages.tsv` (last 100, 2 s dedupe for multi-PC sends). `lan-mouse messages [--json] [--limit N]` reads it. Command Center has a **Desk messages** card at the top: live feed (last 4, newest first, updated every 2 s), one input and **Send** (Enter sends) that sends to every linked PC (`send --to <pc> --topic note -- <text>`) and shows on the phone page too. **Phone page:** title **Your desk**, live **Desk messages** feed (JS polls `/<token>/feed.json` every 1.5 s), prompt box, and **Quick note to all PCs** form (`POST /<token>/note` -> 303 `?noted=1`; max 500 chars; sends to every online linked peer through the CLI). **Finishing touches:** **Allow port 8787** in the Phone page dialog runs `pkexec ufw allow 8787/tcp`, re-checks `/etc/ufw/user.rules` and shows green success; **Copy command** copies the sudo line; Network manager has a **Phone page** status row; **All devices** shows device count, scan age and `Scanning network...`; refresh every 2 s; status refreshes after each action; input clears on success; desktop entry comment updated. **Tests/builds:** 4 desk tests, 12 phone tests (2 new), 14 command-center tests (2 new) and 8 discover tests pass; `cargo fmt --check` clean; `dist/lan-mouse-linux-x86_64` 12,010,632 bytes SHA256 `ff3548df...`; `dist/lan-mouse-command-center` 904,968 bytes SHA256 `a8c0edfe...`; installed copies and desktop entry match. **Live:** phone page `POST /note` -> 303, note sent to linked PC, feed file mode 0600, `lan-mouse messages` showed it; prompt re-check with temp agent delivered `hello from phone :)`; Command Center keyboard send added `Desk feed test from Command Center` to feed; screenshots viewed: `dist/screenshot-command-center-linux.png` (Desk messages, 5 devices, Find, Phone page), `dist/screenshot-phone-page-linux.png` (feed, prompt, quick note), `dist/screenshot-phone-dialog-linux.png` (**Allow port 8787**, **Copy command**, QR, UFW hint). **Not checked:** clicking **Allow port 8787** live (needs the password prompt; UFW still has no TCP 8787 rule), incoming note from the Windows PC into the feed (receive hook uses the same tested helper; send side live), real phone over Wi-Fi. Windows exe unchanged (`09b47cbe...`). |
+
+| `[x]` | CC-06 Game mode: lock the mouse to this PC | Header button **Game mode: OFF [F1]** (green **Game mode: ON [F1]** when on); click it or press **F1** in Command Center; **Tab** then **Return** also works. CLI `lan-mouse game [on|off|toggle|status] [--json]`. Daemon: temporary game mode (not saved); on releases any active capture, removes all edge barriers and refuses each incoming `Enter` with an immediate `Leave`; off restores the barriers. The PC link stays up; `status --json` schema 2 adds `game_mode`; Network manager shows a **Game mode** row. **Tests/builds:** 1 game test, 2 emulation tests, 1 status test and 15 command-center tests pass; `cargo fmt --check` clean; `dist/lan-mouse-linux-x86_64` 12,058,568 bytes SHA256 `c3f152b2...`; `dist/lan-mouse-command-center` 908,080 bytes SHA256 `6ae5127d...`; installed copies match. **Live:** CLI toggle/on/off/status correct; logs show removed 1 edge capture and restored 1 edge capture; Command Center at 1160x880 toggled on with **F1** (green button, activity line), off with **F1**, and on again with **Tab** + **Return**; while on, the Windows peer tried to enter several times and logs show `game mode: refusing control from 10.0.0.184:52649`, then the next Enter was accepted after off. Screenshots viewed: `dist/screenshot-game-mode-linux.png` (on) and `dist/screenshot-command-center-linux.png` (off). **Not checked:** a hand-moved physical mouse crossing the edge while toggling (logs confirm barrier removal and restore; incoming lock was exercised live), a global Hyprland key bind (use `lan-mouse game`; in-window F1 works), Windows rebuild (exe unchanged `09b47cbe...`), a real game session. |
+
+## Milestones
+
+- 0.9 handoff works both ways, services survive reboot (done).
+- 0.92 reconnect, viewer polish, one settings window (built, needs a real mouse check).
+- 0.95 file drag/drop, transfer progress: backend, viewer drop and Linux drag-edge progress card built; real drag-to-edge check pending (FIN-04, FIN-05).
+- 1.0 finish and polish all three features, reboot test on both PCs, tag on user go (card 6).
+- 1.1 one-click setup and manager (card 7, only after 1.0).
+- 1.2 third PC, 3 max (card 8): core logic built and unit-tested; manager map built in UI; 3-PC live test pending PC3 `10.0.0.168`.
+- 1.3 tiny PC bus for other tools (card 9): built on Linux and Windows (live both ways); Go snippet compile check passes; BuffDeck consumer pending.
+- 1.4 control center (card 10): device manager, network manager and command runner in Linux Settings, `lan-mouse center`, and the Command Center app (`lan-mouse-command-center`, CC-02) for all PCs and phones together; live look check passed, Ping all (5 of 6, phone included) and Update all ran from the window; phones found with no setup on the phone (CC-03); phone first-class (CC-04): **Find** opens Google Find My Device / Apple Find My (phone online and signed in), token-protected phone page on TCP 8787 sends prompts to the Omarchy default agent, Command Center dialog shows QR and UFW hint; finished Command Center and desk message flow (CC-05): shared feed across PCs and phone page, `lan-mouse messages`, phone quick notes, live phone feed, **Allow port 8787** with `pkexec`, scan status and 2 s refresh; 4 desk, 12 phone, 8 discover and 14 command-center tests pass; UFW rule `sudo ufw allow 8787/tcp` still needed (or select **Allow port 8787** in the Phone page dialog) before a real phone can connect.
+- 1.5 game mode (CC-06): one-click / F1 lock to this PC, `lan-mouse game` CLI, incoming control refused while on; 1 game, 2 emulation, 1 status and 15 command-center tests pass; live F1/button and Windows Enter refusal verified; Windows rebuild and optional global key bind pending.

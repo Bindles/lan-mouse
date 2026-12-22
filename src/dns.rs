@@ -89,7 +89,9 @@ impl DnsEvent {
                 }
                 clients.set_resolving(handle, false);
                 if let Err(error) = &ips {
-                    log::warn!("could not resolve client {handle}: {error}");
+                    // Retries can run for hours with fixed IPs configured; avoid
+                    // filling the journal on every lookup failure.
+                    log::debug!("could not resolve client {handle}: {error}");
                 }
                 clients.set_dns_ips(handle, ips.unwrap_or_default());
                 if let Some(ready) = ready {

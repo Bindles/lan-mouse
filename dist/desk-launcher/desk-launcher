@@ -1,0 +1,266 @@
+#!/usr/bin/env bash
+# Desk Launcher: one place to open and keep up to date Lan Mouse, BuffDeck and ProjMap.
+# Usage: desk-launcher status [--json]
+#        desk-launcher open <app>
+#        desk-launcher update [<app>|all]
+#        desk-launcher sync
+#        desk-launcher where
+#        desk-launcher help
+set -u
+
+BIN_DIR="$HOME/.local/bin"
+APP_IDS=(lan-mouse buffdeck projmap)
+
+info() { printf '%s\n' "$*"; }
+err() { printf 'desk-launcher: %s\n' "$*" >&2; }
+
+json_escape() {
+  printf '%s' "${1:-}" | sed -e 's/\\/\\\\/g' -e 's/"/\\"/g' -e 's/	/\\t/g'
+}
+
+sha_of() {
+  if [ -f "$1" ]; then sha256sum "$1" 2>/dev/null | cut -d' ' -f1; else printf ''; fi
+}
+
+short_sha() { printf '%s' "${1:-}" | cut -c1-12; }
+
+# Find the BuffDeck source repo. It lives in a Freebuff local-projects folder.
+find_buffdeck_src() {
+  local c
+  for c in "$HOME/Work/buffdeck" "$HOME/Projects/buffdeck" \
+           "$HOME/.config/freebuff-desktop/local-projects"/*; do
+    if [ -f "$c/Cargo.toml" ] && grep -q '^name = "buffdeck"' "$c/Cargo.toml" 2>/dev/null; then
+      printf '%s\n' "$c"
+      return 0
+    fi
+  done
+  return 1
+}
+
+app_name() {
+  case "$1" in
+    lan-mouse) printf 'Lan Mouse\n' ;;
+    buffdeck)  printf 'BuffDeck\n' ;;
+    projmap)   printf 'ProjMap\n' ;;
+  esac
+}
+
+app_src() {
+  case "$1" in
+    lan-mouse) printf '%s\n' "$HOME/Work/lan-mouse" ;;
+    buffdeck)  find_buffdeck_src ;;
+    projmap)   printf '%s\n' "$HOME/Projects/projmap" ;;
+  esac
+}
+
+# Main binary: installed path and newest built artifact.
+app_bin() { printf '%s/%s\n' "$BIN_DIR" "$1"; }
+app_artifact() {
+  local src; src="$(app_src "$1")" || return 1
+  printf '%s/target/release/%s\n' "$src" "$1"
+}
+
+app_version() {
+  local bin="$1" src="$2" out
+  if [ -x "$bin" ]; then
+    case "$bin" in
+      */lan-mouse|*/buffdeck) out="$("$bin" --version 2>/dev/null | head -1)" ;;
+      *) out="" ;;
+    esac
+    if [ -z "$out" ] && [ -f "$src/Cargo.toml" ]; then
+      out="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$src/Cargo.toml" | head -1)"
+    fi
+  elif [ -f "$src/Cargo.toml" ]; then
+    out="$(sed -n 's/^version *= *"\(.*\)"/\1/p' "$src/Cargo.toml" | head -1)"
+  fi
+  printf '%s\n' "$out"
+}
+
+# Compute state fields for one app. Sets globals: A_INSTALLED A_VERSION A_PATH A_LATEST A_STATE A_NOTE A_SHA_LATEST A_SHA_INSTALLED
+collect_app() {
+  local id="$1" src bin art v_inst v_src latest installed note
+  src="$(app_src "$id" 2>/dev/null || true)"
+  bin="$(app_bin "$id")"
+  art=""
+  if [ -n "$src" ]; then art="$(app_artifact "$id" 2>/dev/null || true)"; fi
+  A_INSTALLED=false; A_PATH=""; A_LATEST=""; A_NOTE=""; A_STATE="missing"
+  A_SHA_LATEST=""; A_SHA_INSTALLED=""
+  if [ -f "$bin" ]; then
+    A_INSTALLED=true
+    A_PATH="$bin"
+    A_SHA_INSTALLED="$(sha_of "$bin")"
+  fi
+  if [ -f "$art" ]; then
+    A_SHA_LATEST="$(sha_of "$art")"
+    A_LATEST="$(short_sha "$A_SHA_LATEST")"
+  fi
+  A_VERSION="$(app_version "${A_PATH:-$bin}" "$src")"
+  if [ -z "$src" ]; then
+    A_NOTE="source folder not found"
+  fi
+  if [ "$A_INSTALLED" = true ]; then
+    if [ -n "$A_SHA_LATEST" ] && [ "$A_SHA_INSTALLED" != "$A_SHA_LATEST" ]; then
+      A_STATE="update"; A_NOTE="new build available"
+    else
+      A_STATE="ok"
+      [ -n "$A_NOTE" ] || A_NOTE="latest"
+    fi
+  else
+    if [ -n "$A_SHA_LATEST" ]; then
+      A_STATE="update"; A_NOTE="not installed; run: desk-launcher update $id"
+    else
+      A_STATE="missing"; [ -n "$A_NOTE" ] || A_NOTE="no binary found"
+    fi
+  fi
+}
+
+cmd_status() {
+  local as_json=0 a
+  [ "${1:-}" = "--json" ] && as_json=1
+  if [ "$as_json" = 1 ]; then
+    printf '{"schema":1,"host":"%s","os":"linux","apps":[' "$(json_escape "$(hostname 2>/dev/null)")"
+    local first=1
+    for a in "${APP_IDS[@]}"; do
+      collect_app "$a"
+      [ "$first" = 1 ] || printf ','
+      first=0
+      printf '{"id":"%s","name":"%s","installed":%s,"version":"%s","path":"%s","latest":"%s","state":"%s","note":"%s"}' \
+        "$a" "$(json_escape "$(app_name "$a")")" "$A_INSTALLED" "$(json_escape "$A_VERSION")" \
+        "$(json_escape "$A_PATH")" "$A_LATEST" "$A_STATE" "$(json_escape "$A_NOTE")"
+    done
+    printf ']}\n'
+    return 0
+  fi
+  printf '%-12s %-9s %-14s %s\n' "APP" "STATE" "VERSION" "NOTE"
+  for a in "${APP_IDS[@]}"; do
+    collect_app "$a"
+    printf '%-12s %-9s %-14s %s\n' "$a" "$A_STATE" "${A_VERSION:-?}" "$A_NOTE"
+  done
+}
+
+cmd_open() {
+  local id="${1:-}"
+  case "$id" in
+    lan-mouse|buffdeck|projmap) ;;
+    *) err "open needs an app: lan-mouse, buffdeck or projmap"; return 2 ;;
+  esac
+  local bin src
+  bin="$(app_bin "$id")"
+  src="$(app_src "$id" 2>/dev/null || true)"
+  if [ "$id" = "projmap" ] && [ ! -x "$bin" ] && [ -n "$src" ] && [ -x "$src/target/release/projmap" ]; then
+    bin="$src/target/release/projmap"
+  fi
+  if [ "$id" = "buffdeck" ] && [ ! -x "$bin" ] && [ -n "$src" ] && [ -x "$src/target/release/buffdeck" ]; then
+    bin="$src/target/release/buffdeck"
+  fi
+  if [ ! -x "$bin" ]; then err "$id is not installed; run: desk-launcher update $id"; return 1; fi
+  if [ "$id" = "lan-mouse" ] && [ -x "$BIN_DIR/lan-mouse" ]; then
+    "$BIN_DIR/lan-mouse" handoff ensure >/dev/null 2>&1 || true
+    if [ -x "$BIN_DIR/lan-mouse-ui" ]; then
+      setsid "$BIN_DIR/lan-mouse-ui" >/dev/null 2>&1 < /dev/null &
+      info "Opened Lan Mouse settings."
+      return 0
+    fi
+  fi
+  setsid "$bin" >/dev/null 2>&1 < /dev/null &
+  info "Opened $(app_name "$id")."
+}
+
+install_one() {
+  local id="$1" src art bin tmp was_mouse=0 was_handoff=0
+  src="$(app_src "$id" 2>/dev/null || true)"
+  art="$(app_artifact "$id" 2>/dev/null || true)"
+  bin="$(app_bin "$id")"
+  if [ -z "$art" ] || [ ! -f "$art" ]; then
+    err "$id: no built binary at ${art:-?}"; return 1
+  fi
+  mkdir -p "$BIN_DIR"
+  if [ -f "$bin" ] && [ "$(sha_of "$bin")" = "$(sha_of "$art")" ]; then
+    info "$id: already latest ($(short_sha "$(sha_of "$art")"))"
+    return 0
+  fi
+  tmp="$bin.new.$$"
+  if ! cp "$art" "$tmp" || ! chmod +x "$tmp"; then
+    rm -f "$tmp"; err "$id: copy failed"; return 1
+  fi
+  if [ "$id" = "lan-mouse" ]; then
+    if systemctl --user is-active --quiet lan-mouse.service 2>/dev/null; then was_mouse=1; fi
+    if systemctl --user is-active --quiet lan-mouse-handoff.service 2>/dev/null; then was_handoff=1; fi
+    systemctl --user stop lan-mouse.service lan-mouse-handoff.service 2>/dev/null || true
+  fi
+  if ! mv -f "$tmp" "$bin"; then
+    rm -f "$tmp"; err "$id: install failed"; return 1
+  fi
+  # Lan Mouse also has the settings window.
+  if [ "$id" = "lan-mouse" ] && [ -f "$src/target/release/lan-mouse-ui" ]; then
+    local uibin="$BIN_DIR/lan-mouse-ui" uitmp="$BIN_DIR/lan-mouse-ui.new.$$"
+    if [ "$(sha_of "$uibin")" != "$(sha_of "$src/target/release/lan-mouse-ui")" ]; then
+      cp "$src/target/release/lan-mouse-ui" "$uitmp" && chmod +x "$uitmp" && mv -f "$uitmp" "$uibin" || rm -f "$uitmp"
+    fi
+  fi
+  if [ "$id" = "lan-mouse" ]; then
+    if [ "$was_mouse" = 1 ]; then systemctl --user start lan-mouse.service 2>/dev/null || true; fi
+    if [ "$was_handoff" = 1 ]; then systemctl --user start lan-mouse-handoff.service 2>/dev/null || true; fi
+  fi
+  info "$id: updated to $(short_sha "$(sha_of "$bin")")"
+  case "$id" in
+    buffdeck|projmap) info "$id: close and reopen it to use the new build." ;;
+  esac
+}
+
+cmd_update() {
+  local target="${1:-all}" a rc=0
+  if [ "$target" = "all" ]; then
+    for a in "${APP_IDS[@]}"; do install_one "$a" || rc=1; done
+    return "$rc"
+  fi
+  case "$target" in
+    lan-mouse|buffdeck|projmap) install_one "$target" ;;
+    *) err "update needs an app: lan-mouse, buffdeck, projmap or all"; return 2 ;;
+  esac
+}
+
+cmd_sync() {
+  cmd_update all || true
+  info ""
+  if command -v lan-mouse >/dev/null 2>&1 && command -v jq >/dev/null 2>&1; then
+    info "PCs on the network:"
+    lan-mouse discover --json 2>/dev/null | jq -r '.pcs[] | select(.installed == true) | "  \(.name)  \(.ip)  Lan Mouse \(.version // "?")  mouse=\(.mouse_active) handoff=\(.handoff_active)"' || true
+    local peer
+    peer="$(lan-mouse status --json 2>/dev/null | jq -r 'if .peer then "\(.peer.name) (\(.peer.ip)) edge=\(.peer.edge) connected=\(.peer.connected)" else "none" end' 2>/dev/null || true)"
+    info "Linked PC: ${peer:-none}"
+  else
+    info "lan-mouse or jq not found; skipped the network summary."
+  fi
+}
+
+cmd_where() {
+  local a
+  for a in "${APP_IDS[@]}"; do
+    info "$a: $(app_src "$a" 2>/dev/null || echo '?') -> $(app_bin "$a")"
+  done
+}
+
+cmd_help() {
+  cat <<'EOF'
+Desk Launcher - Lan Mouse, BuffDeck and ProjMap in one place.
+
+  desk-launcher status [--json]   Show each app: state, version, note.
+  desk-launcher open <app>       Start the app (lan-mouse, buffdeck, projmap).
+  desk-launcher update [<app>]   Copy the newest build to ~/.local/bin (all if no app).
+  desk-launcher sync             Update all apps, then show the linked PCs.
+  desk-launcher where            Show source folders and install paths.
+
+States: ok (latest), update (new build or not installed), missing (no build).
+EOF
+}
+
+case "${1:-help}" in
+  status) shift; cmd_status "$@" ;;
+  open) shift; cmd_open "$@" ;;
+  update) shift; cmd_update "$@" ;;
+  sync) cmd_sync ;;
+  where) cmd_where ;;
+  help|-h|--help) cmd_help ;;
+  *) err "unknown command: $1 (try: desk-launcher help)"; exit 2 ;;
+esac

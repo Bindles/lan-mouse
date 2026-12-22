@@ -6,9 +6,9 @@ use std::default::Default;
 use std::sync::atomic::{AtomicBool, AtomicI32, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
-use tokio::sync::mpsc::Sender;
 use tokio::sync::mpsc::error::TrySendError;
-use windows::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use tokio::sync::mpsc::{Sender, UnboundedSender};
+use windows::Win32::Foundation::{FALSE, HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::{
     DEVMODEW, DISPLAY_DEVICE_ATTACHED_TO_DESKTOP, DISPLAY_DEVICEW, ENUM_CURRENT_SETTINGS,
     EnumDisplayDevicesW, EnumDisplaySettingsW,
@@ -17,14 +17,17 @@ use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::core::{PCWSTR, w};
 
+use windows::Win32::UI::Input::KeyboardAndMouse::{
+    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+};
 use windows::Win32::UI::WindowsAndMessaging::{
-    CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetMessageW,
-    HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, MSG, MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW,
-    PostThreadMessageW, RegisterClassW, SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL,
-    WH_MOUSE_LL, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN,
-    WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-    WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN,
-    WM_XBUTTONUP, WNDCLASSW, WNDPROC,
+    CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetCursorPos,
+    GetMessageW, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetWindowsHookExW,
+    TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_KEYDOWN,
+    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
+    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WNDPROC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, SetTimer, UnhookWindowsHookEx, WM_TIMER,
@@ -44,9 +47,12 @@ pub(crate) struct EventThread {
 }
 
 impl EventThread {
-    pub(crate) fn new(event_tx: Sender<(Position, CaptureEvent)>) -> Self {
+    pub(crate) fn new(
+        event_tx: Sender<(Position, CaptureEvent)>,
+        release_tx: UnboundedSender<Position>,
+    ) -> Self {
         let request_buffer = Default::default();
-        let (thread, thread_id) = start(event_tx, Arc::clone(&request_buffer));
+        let (thread, thread_id) = start(event_tx, release_tx, Arc::clone(&request_buffer));
         Self {
             request_buffer,
             thread: Some(thread),
@@ -80,7 +86,12 @@ impl EventThread {
 
     fn signal(&self, event_type: RequestType) {
         let id = self.thread_id;
-        unsafe { PostThreadMessageW(id, WM_USER, WPARAM(event_type as usize), LPARAM(0)).unwrap() };
+        if let Err(e) =
+            unsafe { PostThreadMessageW(id, WM_USER, WPARAM(event_type as usize), LPARAM(0)) }
+        {
+            // Never panic the daemon if the hook thread has already exited.
+            log::warn!("post message to input thread failed: {e}");
+        }
     }
 }
 
@@ -109,6 +120,19 @@ fn try_send_event(
     EVENT_TX.with_borrow_mut(|tx| tx.as_mut().unwrap().try_send((pos, event)))
 }
 
+/// Local F1 listener installed by the Lan Mouse daemon. It runs on the
+/// low-level keyboard hook thread, so it works even while Lan Mouse captures
+/// input for the other PC. The callback must only hand off work (for example
+/// with a channel), because the hook runs on every key event.
+type F1Listener = Box<dyn Fn(bool) + Send + Sync>;
+static F1_LISTENER: Mutex<Option<F1Listener>> = Mutex::new(None);
+
+pub(super) fn set_f1_listener(listener: Option<F1Listener>) {
+    if let Ok(mut slot) = F1_LISTENER.lock() {
+        *slot = listener;
+    }
+}
+
 thread_local! {
     /// all configured clients
     static CLIENTS: RefCell<HashSet<Position>> = RefCell::new(HashSet::new());
@@ -122,6 +146,68 @@ thread_local! {
     static PREV_POS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// displays and generation counter
     static DISPLAYS: RefCell<(Vec<RECT>, i32)> = const { RefCell::new((Vec::new(), 0)) };
+    /// modifier bits held while a capture is active, for the rescue hotkey
+    static RESCUE_MODS: Cell<u32> = const { Cell::new(0) };
+    /// Linux keycodes whose key-down was sent to the other PC in this capture.
+    /// A key-up for anything else belongs to the local PC: its key-down was
+    /// delivered before capture began and must not be swallowed.
+    static FORWARDED_DOWN: RefCell<HashSet<u32>> = RefCell::new(HashSet::new());
+    /// wakes the daemon so it can release the peer and send Leave/key-ups
+    static RELEASE_TX: RefCell<Option<UnboundedSender<Position>>> = const { RefCell::new(None) };
+}
+
+/// Ctrl+Shift+Alt+Super on the Windows keyboard releases a stuck capture even
+/// when the link to the other PC is down.
+fn rescue_mod_bit(key: u32) -> Option<u32> {
+    match key {
+        29 | 97 => Some(1 << 0),   // Left/Right Ctrl
+        42 | 54 => Some(1 << 1),   // Left/Right Shift
+        56 | 100 => Some(1 << 2),  // Left/Right Alt
+        125 | 126 => Some(1 << 3), // Left/Right Meta (Win)
+        _ => None,
+    }
+}
+
+fn key_held(vk: i32) -> bool {
+    // SAFETY: plain query, no pointers
+    unsafe { (GetAsyncKeyState(vk) as u16 & 0x8000) != 0 }
+}
+
+fn left_button_held() -> bool {
+    key_held(VK_LBUTTON.0 as i32)
+}
+
+fn cursor_pos() -> Option<(i32, i32)> {
+    let mut pt = POINT::default();
+    // SAFETY: plain output point
+    unsafe { GetCursorPos(&mut pt).ok()? };
+    Some((pt.x, pt.y))
+}
+
+fn modifiers_held() -> bool {
+    key_held(VK_CONTROL.0 as i32)
+        || key_held(VK_SHIFT.0 as i32)
+        || key_held(VK_MENU.0 as i32)
+        || key_held(VK_LWIN.0 as i32)
+        || key_held(VK_RWIN.0 as i32)
+}
+
+/// Stop swallowing input and clear per-capture key state. With `notify`, the
+/// daemon is asked to release the peer and send Leave even if the link or
+/// event queue is failing.
+fn clear_active_client(notify: bool) {
+    let active = ACTIVE_CLIENT.take();
+    FORWARDED_DOWN.with_borrow_mut(|keys| keys.clear());
+    RESCUE_MODS.set(0);
+    if notify {
+        if let Some(pos) = active {
+            RELEASE_TX.with_borrow(|tx| {
+                if let Some(tx) = tx.as_ref() {
+                    let _ = tx.send(pos);
+                }
+            });
+        }
+    }
 }
 
 fn get_msg() -> Option<MSG> {
@@ -138,13 +224,15 @@ fn get_msg() -> Option<MSG> {
 
 fn start(
     event_tx: Sender<(Position, CaptureEvent)>,
+    release_tx: UnboundedSender<Position>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
 ) -> (thread::JoinHandle<()>, u32) {
     /* condition variable to wait for thead id */
     let thread_id = Arc::new((Condvar::new(), Mutex::new(None)));
     let thread_id_ = Arc::clone(&thread_id);
 
-    let msg_thread = thread::spawn(|| start_routine(thread_id_, event_tx, request_buffer));
+    let msg_thread =
+        thread::spawn(|| start_routine(thread_id_, event_tx, release_tx, request_buffer));
 
     /* wait for thread to set its id */
     let (cond, thread_id) = &*thread_id;
@@ -158,9 +246,11 @@ fn start(
 fn start_routine(
     ready: Arc<(Condvar, Mutex<Option<u32>>)>,
     event_tx: Sender<(Position, CaptureEvent)>,
+    release_tx: UnboundedSender<Position>,
     request_buffer: Arc<Mutex<Vec<ClientUpdate>>>,
 ) {
     EVENT_TX.replace(Some(event_tx));
+    RELEASE_TX.replace(Some(release_tx));
 
     /* force creation of the message queue before publishing the thread id,
      * otherwise early PostThreadMessageW calls fail with ERROR_INVALID_THREAD_ID */
@@ -269,7 +359,7 @@ fn start_routine(
             match msg.wParam.0 {
                 x if x == RequestType::Exit as usize => break,
                 x if x == RequestType::Release as usize => {
-                    ACTIVE_CLIENT.take();
+                    clear_active_client(false);
                 }
                 x if x == RequestType::ClientUpdate as usize => {
                     let requests = {
@@ -390,6 +480,18 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
         return ret;
     }
 
+    // A drag (left button held) or a keyboard shortcut (modifier held) must
+    // stay on this PC. Crossing now would swallow the matching key-up locally
+    // (leaving Ctrl held) and break window drags. Release, move again.
+    if left_button_held() || modifiers_held() {
+        // Keep the saved entry point inside the screen. Then releasing Ctrl
+        // and pushing toward the edge crosses right away.
+        if let Some(pos) = cursor_pos() {
+            PREV_POS.replace(Some(pos));
+        }
+        return false;
+    }
+
     /* check if a client was activated */
     let entered = DISPLAYS.with_borrow_mut(|(displays, generation)| {
         update_display_regions(displays, generation);
@@ -423,7 +525,7 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
     // tries again.
     if let Err(e) = try_send_event(active, CaptureEvent::Begin) {
         log::warn!("capture busy, not entering {active}: {e}");
-        ACTIVE_CLIENT.take();
+        clear_active_client(false);
         return false;
     }
 
@@ -450,7 +552,12 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 
     /* notify mainthread (drop events if sending too fast) */
     if let Err(e) = try_send_event(pos, CaptureEvent::Input(Event::Pointer(pointer_event))) {
-        log::warn!("e: {e}");
+        // If the capture task cannot take events (closed or full queue),
+        // release Windows input instead of swallowing it forever, and ask the
+        // daemon to release the peer too.
+        log::warn!("input queue unavailable ({e}); releasing Windows capture");
+        clear_active_client(true);
+        return CallNextHookEx(None, ncode, wparam, lparam);
     }
 
     /* don't pass event to applications */
@@ -458,6 +565,25 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 }
 
 unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // F1 is the Lan Mouse hotkey. Handle it before input capture so it also
+    // works while this PC is sending input to the other PC, and so the game or
+    // app does not also receive F1. Injected keys from the other PC are ignored.
+    if ncode >= 0 {
+        let kb: KBDLLHOOKSTRUCT = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if kb.vkCode == VK_F1.0 as u32 && !kb.flags.contains(LLKHF_INJECTED) {
+            let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
+            let up = wparam.0 == WM_KEYUP as usize || wparam.0 == WM_SYSKEYUP as usize;
+            if down || up {
+                if let Ok(slot) = F1_LISTENER.lock() {
+                    if let Some(listener) = slot.as_ref() {
+                        listener(down);
+                        return LRESULT(1);
+                    }
+                }
+            }
+        }
+    }
+
     /* get active client if any */
     let Some(client) = ACTIVE_CLIENT.get() else {
         return CallNextHookEx(None, ncode, wparam, lparam);
@@ -468,8 +594,39 @@ unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
         return LRESULT(1);
     };
 
+    // Rescue hotkey: Ctrl+Shift+Alt+Super frees Windows input even when the
+    // link to the other PC is down. Also tell the daemon so the other PC gets
+    // key-up events and Leave.
+    if let KeyboardEvent::Key { key, state, .. } = key_event {
+        if let Some(bit) = rescue_mod_bit(key) {
+            let held = RESCUE_MODS.get();
+            let next = if state != 0 { held | bit } else { held & !bit };
+            RESCUE_MODS.set(next);
+            if state != 0 && next == 0b1111 {
+                log::warn!("rescue hotkey: releasing Windows input capture");
+                clear_active_client(true);
+                return CallNextHookEx(None, ncode, wparam, lparam);
+            }
+        }
+    }
+
+    // Only swallow a key-up whose key-down we sent to the other PC. If the key
+    // was already down before capture began (for example Ctrl held for a drag),
+    // pass its key-up to Windows so the local app does not keep the key held.
+    if let KeyboardEvent::Key { key, state, .. } = key_event {
+        if state != 0 {
+            FORWARDED_DOWN.with_borrow_mut(|keys| {
+                keys.insert(key);
+            });
+        } else if !FORWARDED_DOWN.with_borrow_mut(|keys| keys.remove(&key)) {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
+    }
+
     if let Err(e) = try_send_event(client, CaptureEvent::Input(Event::Keyboard(key_event))) {
-        log::warn!("e: {e}");
+        log::warn!("input queue unavailable ({e}); releasing Windows capture");
+        clear_active_client(true);
+        return CallNextHookEx(None, ncode, wparam, lparam);
     }
 
     /* don't pass event to applications */
@@ -550,10 +707,8 @@ fn update_clients(request: ClientUpdate) {
             CLIENTS.with_borrow_mut(|clients| clients.insert(pos));
         }
         ClientUpdate::Destroy(pos) => {
-            if let Some(active_pos) = ACTIVE_CLIENT.get() {
-                if pos == active_pos {
-                    let _ = ACTIVE_CLIENT.take();
-                }
+            if ACTIVE_CLIENT.get() == Some(pos) {
+                clear_active_client(false);
             }
             CLIENTS.with_borrow_mut(|clients| clients.remove(&pos));
         }

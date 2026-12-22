@@ -1,6 +1,12 @@
 use crate::capture_test::TestCaptureArgs;
+use crate::center::CenterArgs;
 use crate::emulation_test::TestEmulationArgs;
-use clap::{Parser, Subcommand, ValueEnum};
+use crate::extras::ExtrasArgs;
+use crate::game::GameArgs;
+use crate::hotkey::HotkeyArgs;
+use crate::keys::KeysArgs;
+use crate::options::OptionsArgs;
+use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, Watcher};
 use serde::{Deserialize, Serialize};
@@ -17,7 +23,7 @@ use toml;
 use toml_edit::{self, DocumentMut};
 
 use lan_mouse_cli::CliArgs;
-use lan_mouse_ipc::{DEFAULT_PORT, Position};
+use lan_mouse_ipc::{DEFAULT_PORT, MAX_PEERS, Position};
 
 use input_event::scancode::{
     self,
@@ -60,6 +66,11 @@ fn default_path() -> Result<PathBuf, VarError> {
     Ok(PathBuf::from(default_path))
 }
 
+#[cfg(any(target_os = "linux", windows))]
+pub(crate) fn default_config_path() -> Result<PathBuf, VarError> {
+    Ok(default_path()?.join(CONFIG_FILE_NAME))
+}
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 struct ConfigToml {
     capture_backend: Option<CaptureBackend>,
@@ -71,8 +82,21 @@ struct ConfigToml {
     authorized_fingerprints: Option<HashMap<String, String>>,
     /// share the clipboard with connected devices (default: true)
     clipboard: Option<bool>,
-    /// send files copied to the clipboard to connected devices (default: true)
+    /// send files copied to the clipboard to connected devices
+    /// (default: false; set true or hold F1 to turn on extras)
     file_transfer: Option<bool>,
+    /// window handoff and file drag to the other PC
+    /// (default: false; set true or hold F1 to turn on extras)
+    handoff: Option<bool>,
+    /// desk messages, notes and send/listen bus
+    /// (default: false; set true or hold F1 to turn on extras)
+    messages: Option<bool>,
+    /// phone page web server on LAN port 8787
+    /// (default: false; set true or hold F1 to turn on extras)
+    phone: Option<bool>,
+    /// shut Lan Mouse off after this many hours with no peer (default: 2,
+    /// 0 = never)
+    idle_shutdown_hours: Option<u64>,
     /// largest total size, in MiB, of copied files that are sent automatically
     file_auto_limit_mb: Option<u64>,
     /// where received files are stored (default: Downloads/Lan Mouse)
@@ -91,10 +115,24 @@ struct TomlClient {
     leave_hook: Option<String>,
 }
 
+fn clamp_clients(clients: &mut Vec<TomlClient>) {
+    if clients.len() > MAX_PEERS {
+        log::warn!(
+            "Lan Mouse works with up to 3 PCs. Keeping the first {} clients from the config.",
+            MAX_PEERS
+        );
+        clients.truncate(MAX_PEERS);
+    }
+}
+
 impl ConfigToml {
     fn new(path: &Path) -> Result<ConfigToml, ConfigError> {
         let config = fs::read_to_string(path)?;
-        Ok(toml::from_str::<_>(&config)?)
+        let mut parsed: ConfigToml = toml::from_str(&config)?;
+        if let Some(clients) = parsed.clients.as_mut() {
+            clamp_clients(clients);
+        }
+        Ok(parsed)
     }
 }
 
@@ -136,18 +174,137 @@ pub enum Command {
     Cli(CliArgs),
     /// run in daemon mode
     Daemon,
+    /// share an authorized window with the other PC
+    Handoff(crate::handoff::HandoffArgs),
+    /// show where Lan Mouse is installed and how the PCs are mapped
+    Status(StatusArgs),
+    /// show a short message on the other PC
+    Note(NoteArgs),
+    /// send a typed message to another PC over the existing link
+    Send(SendArgs),
+    /// print a live JSON line stream of messages, links, files and handoff
+    Listen(ListenArgs),
+    /// list recent desk messages (sent and received notes)
+    Messages(MessagesArgs),
+    /// lock the mouse and keyboard to this PC (game mode)
+    Game(GameArgs),
+    /// turn extra multi-PC features on or off for this session (hold F1 too)
+    Extras(ExtrasArgs),
+    /// show the Lan Mouse key sheet (F1 and SUPER+F1)
+    Keys(KeysArgs),
+    /// open the Options panel (game mode, transfer mode, drag process settings)
+    Options(OptionsArgs),
+    /// handle the global F1 hotkey (called by the desktop key binding)
+    #[command(hide = true)]
+    Hotkey(HotkeyArgs),
+    /// list PCs on the local network (installed or not)
+    Discover(DiscoverArgs),
+    /// show this PC's devices, network and system summary
+    Center(CenterArgs),
+    /// show the phone page link (send prompts to the default agent from a phone)
+    Phone(PhoneArgs),
+    /// install Lan Mouse on a PC and pair both PCs in one step
+    InstallOn(InstallArgs),
+    /// update Lan Mouse on a PC to this build in one step
+    UpdateOn(InstallArgs),
     /// Install the Windows service.
     #[cfg(windows)]
     Install,
     /// Uninstall the Windows service.
     #[cfg(windows)]
     Uninstall,
-    /// Query the Windows service status.
-    #[cfg(windows)]
-    Status,
     #[cfg(windows)]
     #[command(hide = true)]
     WinSvc,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct StatusArgs {
+    /// print machine-readable JSON (schema 1) for other apps
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct NoteArgs {
+    /// text to show on the other PC
+    pub text: String,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct SendArgs {
+    /// target PC name, IP or client id (default: first linked PC)
+    #[arg(long)]
+    pub to: Option<String>,
+    /// topic name for the message
+    #[arg(long)]
+    pub topic: String,
+    /// message text; omit or use `-` to read stdin
+    pub text: Option<String>,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct ListenArgs {
+    /// print JSON lines
+    #[arg(long)]
+    pub json: bool,
+    /// only messages with this topic
+    #[arg(long)]
+    pub topic: Option<String>,
+    /// exit 0 after the first matching line
+    #[arg(long)]
+    pub once: bool,
+    /// exit 2 if no matching line arrives in this many seconds
+    #[arg(long)]
+    pub timeout: Option<u64>,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct MessagesArgs {
+    /// print a JSON list for other apps
+    #[arg(long)]
+    pub json: bool,
+    /// how many recent messages to show
+    #[arg(long, default_value_t = 20)]
+    pub limit: usize,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct PhoneArgs {
+    /// print machine-readable JSON (url, port, agent) for other apps
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct DiscoverArgs {
+    /// print machine-readable JSON for other apps such as BuffDeck
+    #[arg(long)]
+    pub json: bool,
+    /// how long to wait for replies, in milliseconds
+    #[arg(long, default_value_t = 1200)]
+    pub timeout_ms: u64,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct InstallArgs {
+    /// PC name or IP address of the target
+    pub target: String,
+    /// SSH or Windows user name for the admin channel
+    #[arg(long)]
+    pub user: Option<String>,
+    /// screen edge where the target sits on this PC: left, right, top or bottom
+    #[arg(long)]
+    pub edge: Option<String>,
+    /// force the admin channel: ssh or winrm
+    #[arg(long)]
+    pub transport: Option<String>,
+    /// skip pairing after install (copy binary and start services only)
+    #[arg(long)]
+    pub no_pair: bool,
+    /// print one JSON result line for other apps such as BuffDeck
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize, ValueEnum)]
@@ -508,6 +665,7 @@ impl Config {
             .unwrap_or_default()
             .into_iter()
             .flatten()
+            .take(MAX_PEERS)
             .map(From::<TomlClient>::from)
             .collect()
     }
@@ -520,12 +678,51 @@ impl Config {
             .unwrap_or(true)
     }
 
-    /// send files copied to the clipboard to connected devices
+    /// send files copied to the clipboard to connected devices (default: off)
     pub fn file_transfer_enabled(&self) -> bool {
         self.config_toml
             .as_ref()
             .and_then(|c| c.file_transfer)
-            .unwrap_or(true)
+            .unwrap_or(false)
+    }
+
+    /// window handoff and file drag (default: off)
+    pub fn handoff_enabled(&self) -> bool {
+        self.config_toml
+            .as_ref()
+            .and_then(|c| c.handoff)
+            .unwrap_or(false)
+    }
+
+    /// desk messages and notes (default: off)
+    pub fn messages_enabled(&self) -> bool {
+        self.config_toml
+            .as_ref()
+            .and_then(|c| c.messages)
+            .unwrap_or(false)
+    }
+
+    /// phone page web server (default: off)
+    pub fn phone_enabled(&self) -> bool {
+        self.config_toml
+            .as_ref()
+            .and_then(|c| c.phone)
+            .unwrap_or(false)
+    }
+
+    /// hours with no peer before Lan Mouse shuts itself off (default: 2,
+    /// 0 = never)
+    pub fn idle_shutdown_hours(&self) -> u64 {
+        self.config_toml
+            .as_ref()
+            .and_then(|c| c.idle_shutdown_hours)
+            .unwrap_or(2)
+    }
+
+    /// how long without a peer before shutting down; `None` disables it
+    pub fn idle_shutdown_duration(&self) -> Option<std::time::Duration> {
+        let hours = self.idle_shutdown_hours();
+        (hours > 0).then(|| std::time::Duration::from_secs(hours.saturating_mul(3600)))
     }
 
     /// largest total size, in bytes, of copied files sent automatically
@@ -554,9 +751,6 @@ impl Config {
 
     /// set configured clients
     pub fn set_clients(&mut self, clients: Vec<ConfigClient>) {
-        if clients.is_empty() {
-            return;
-        }
         if self.config_toml.is_none() {
             self.config_toml = Some(Default::default());
         }
@@ -634,5 +828,32 @@ impl Config {
         let _ = self.watch();
 
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn client(host: &str) -> TomlClient {
+        TomlClient {
+            hostname: Some(host.into()),
+            host_name: None,
+            ips: None,
+            port: None,
+            position: Some(Position::Left),
+            activate_on_startup: Some(true),
+            enter_hook: None,
+            leave_hook: None,
+        }
+    }
+
+    #[test]
+    fn client_list_is_capped_at_three_pcs_total() {
+        let mut clients = vec![client("a"), client("b"), client("c")];
+        clamp_clients(&mut clients);
+        assert_eq!(clients.len(), 2);
+        assert_eq!(clients[0].hostname.as_deref(), Some("a"));
+        assert_eq!(clients[1].hostname.as_deref(), Some("b"));
     }
 }

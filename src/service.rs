@@ -11,19 +11,23 @@ use crate::{
 use futures::StreamExt;
 use lan_mouse_ipc::{
     AsyncFrontendListener, ClientHandle, FrontendEvent, FrontendRequest, IpcError,
-    IpcListenerCreationError, Position, Status,
+    IpcListenerCreationError, MAX_PEERS, Position, Status,
 };
 use log;
 use std::{
     collections::{HashMap, HashSet, VecDeque},
-    io,
+    fs, io,
     net::{IpAddr, SocketAddr},
     rc::Rc,
     sync::{Arc, RwLock},
     time::{Duration, Instant},
 };
 use thiserror::Error;
-use tokio::{process::Command, signal, sync::Notify};
+use tokio::{
+    process::Command,
+    signal,
+    sync::{Notify, mpsc},
+};
 
 #[derive(Debug, Error)]
 pub enum ServiceError {
@@ -58,6 +62,12 @@ pub struct Service {
     port: u16,
     /// the public key fingerprint for (D)TLS
     public_key_fingerprint: String,
+    /// commands for notes, messages and files through the share task
+    share_tx: Option<mpsc::UnboundedSender<crate::share::ShareCommand>>,
+    /// events from the share task (stream lines and send results)
+    share_events: mpsc::UnboundedReceiver<FrontendEvent>,
+    /// keeps the share event channel open when sharing is disabled
+    _share_event_tx: mpsc::UnboundedSender<FrontendEvent>,
     /// notify for pending frontend events
     frontend_event_pending: Notify,
     /// frontend events queued for sending
@@ -66,6 +76,10 @@ pub struct Service {
     capture_status: Status,
     /// status of input emulation (enabled / disabled)
     emulation_status: Status,
+    /// game mode keeps the mouse and keyboard on this PC
+    game_mode: bool,
+    /// last time any peer was seen; used for idle shutdown
+    last_peer_seen: Instant,
     /// keep track of registered connections to avoid duplicate barriers
     incoming_conns: HashSet<SocketAddr>,
     /// map from capture handle to connection info
@@ -108,11 +122,13 @@ impl Service {
         let connection = conn.handle();
 
         // clipboard and file sharing over a separate, reliable link
-        crate::share::spawn(
+        let (share_event_tx, share_events) = mpsc::unbounded_channel();
+        let share_tx = crate::share::spawn(
             crate::share::ShareConfig::from_config(&config),
             cert.clone(),
             authorized_keys.clone(),
             client_manager.clone(),
+            share_event_tx.clone(),
         );
 
         // input capture + emulation
@@ -129,6 +145,9 @@ impl Service {
             frontend_listener,
             resolver,
             connection,
+            share_tx,
+            share_events,
+            _share_event_tx: share_event_tx,
             authorized_keys,
             public_key_fingerprint,
             client_manager,
@@ -137,10 +156,13 @@ impl Service {
             pending_frontend_events: Default::default(),
             capture_status: Default::default(),
             emulation_status: Default::default(),
+            game_mode: false,
+            last_peer_seen: Instant::now(),
             incoming_conn_info: Default::default(),
             incoming_conns: Default::default(),
             next_trigger_handle: 0,
         };
+        write_capture_state(false);
         Ok(service)
     }
 
@@ -157,18 +179,32 @@ impl Service {
             self.activate_client(handle);
         }
 
+        let mut idle_tick = tokio::time::interval(Duration::from_secs(30));
+        idle_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        idle_tick.tick().await;
         loop {
             tokio::select! {
+                _ = idle_tick.tick() => {
+                    if self.check_idle_shutdown() {
+                        break;
+                    }
+                }
                 request = self.frontend_listener.next() => self.handle_frontend_request(request),
                 _ = self.frontend_event_pending.notified() => self.handle_frontend_pending().await,
                 event = self.emulation.event() => self.handle_emulation_event(event),
                 event = self.capture.event() => self.handle_capture_event(event),
                 event = self.resolver.event() => self.handle_resolver_event(event),
+                event = self.share_events.recv() => {
+                    if let Some(event) = event {
+                        self.notify_frontend(event);
+                    }
+                }
                 _ = self.config.changed() => self.handle_config_change(),
                 r = signal::ctrl_c() => break r.expect("failed to wait for CTRL+C"),
             }
         }
 
+        write_capture_state(false);
         log::info!("terminating service ...");
         log::debug!("terminating capture ...");
         self.capture.terminate().await;
@@ -178,6 +214,34 @@ impl Service {
         self.resolver.terminate().await;
 
         Ok(())
+    }
+
+    /// Shut the daemon down when no peer has been seen for the configured
+    /// number of hours. The systemd unit does not restart it; the user starts
+    /// Lan Mouse again by hand.
+    fn check_idle_shutdown(&mut self) -> bool {
+        let Some(limit) = self.config.idle_shutdown_duration() else {
+            return false;
+        };
+        let peer_seen = !self.incoming_conns.is_empty()
+            || self
+                .client_manager
+                .get_client_states()
+                .iter()
+                .any(|(_, _, state)| state.alive || state.active_addr.is_some());
+        if peer_seen {
+            self.last_peer_seen = Instant::now();
+            return false;
+        }
+        if self.last_peer_seen.elapsed() >= limit {
+            log::warn!(
+                "no peer detected for {} hour(s); shutting Lan Mouse off",
+                self.config.idle_shutdown_hours()
+            );
+            crate::extras::clear();
+            return true;
+        }
+        false
     }
 
     fn handle_frontend_request(&mut self, request: Option<Result<FrontendRequest, IpcError>>) {
@@ -205,6 +269,11 @@ impl Service {
             }
             FrontendRequest::EnableCapture => self.capture.reenable(),
             FrontendRequest::EnableEmulation => self.emulation.reenable(),
+            FrontendRequest::SetGameMode(mode) => match mode {
+                Some(on) => self.set_game_mode(on),
+                None => self.notify_frontend(FrontendEvent::GameMode(self.game_mode)),
+            },
+            FrontendRequest::ToggleGameMode => self.set_game_mode(!self.game_mode),
             FrontendRequest::Enumerate() => self.enumerate(),
             FrontendRequest::UpdateFixIps(handle, fix_ips) => {
                 self.update_fix_ips(handle, fix_ips);
@@ -235,6 +304,42 @@ impl Service {
                 self.update_leave_hook(handle, leave_hook)
             }
             FrontendRequest::SaveConfiguration => self.save_config(),
+            FrontendRequest::Note(text) => {
+                if let Some(tx) = &self.share_tx {
+                    let _ = tx.send(crate::share::ShareCommand::Note(text));
+                } else {
+                    log::warn!("note not sent: clipboard and file sharing are off");
+                }
+            }
+            FrontendRequest::SendMessage { to, topic, text } => {
+                if let Some(tx) = &self.share_tx {
+                    let _ = tx.send(crate::share::ShareCommand::SendMessage { to, topic, text });
+                } else {
+                    self.notify_frontend(FrontendEvent::SendResult {
+                        code: 2,
+                        message: "no linked PC".into(),
+                    });
+                }
+            }
+            FrontendRequest::SendFiles { paths, to, open } => {
+                let paths = paths.into_iter().map(std::path::PathBuf::from).collect();
+                if let Some(tx) = &self.share_tx {
+                    let _ = tx.send(crate::share::ShareCommand::SendFiles { paths, to, open });
+                } else {
+                    self.notify_frontend(FrontendEvent::SendResult {
+                        code: 2,
+                        message: "no linked PC".into(),
+                    });
+                }
+            }
+            FrontendRequest::CancelTransfer => {
+                if let Some(tx) = &self.share_tx {
+                    let _ = tx.send(crate::share::ShareCommand::CancelTransfer);
+                }
+            }
+            FrontendRequest::PublishEvent(event) => {
+                self.notify_frontend(FrontendEvent::Stream(event));
+            }
         }
     }
 
@@ -291,6 +396,14 @@ impl Service {
     }
 
     fn handle_emulation_event(&mut self, event: EmulationEvent) {
+        if matches!(
+            event,
+            EmulationEvent::Entered { .. }
+                | EmulationEvent::Connected { .. }
+                | EmulationEvent::PeerHello { .. }
+        ) {
+            self.last_peer_seen = Instant::now();
+        }
         match event {
             EmulationEvent::ConnectionAttempt { fingerprint } => {
                 self.notify_frontend(FrontendEvent::ConnectionAttempt { fingerprint });
@@ -300,6 +413,11 @@ impl Service {
                 pos,
                 fingerprint,
             } => {
+                if self.game_mode {
+                    log::info!("game mode: ignoring Enter from {addr}");
+                    self.emulation.send_leave_event(addr);
+                    return;
+                }
                 // check if already registered
                 if !self.incoming_conns.contains(&addr) {
                     self.add_incoming(addr, pos, fingerprint.clone());
@@ -345,11 +463,6 @@ impl Service {
                 self.notify_frontend(FrontendEvent::DeviceConnected { addr, fingerprint });
             }
             EmulationEvent::PeerHello { addr, commit } => {
-                // Map the peer's source addr back to its client handle
-                // and stamp the commit. Skip if we don't have an
-                // outgoing client configured for this peer (incoming-
-                // only setup) РІР‚вЂќ there's nowhere to display the version
-                // in that case anyway.
                 if let Some(handle) = self.client_manager.get_client(addr) {
                     self.client_manager.set_peer_commit(handle, Some(commit));
                     self.broadcast_client(handle);
@@ -369,7 +482,7 @@ impl Service {
                     // sitting on that surface when a new Enter arrives, so
                     // releasing the previous grab re-emits wl_pointer.enter
                     // and would immediately bounce the peer back.
-                    const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(500);
+                    const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(1000);
                     if incoming.last_entered.elapsed() < RETURN_BARRIER_GRACE {
                         log::info!(
                             "ignoring return barrier for {} (entered {:.0}ms ago)",
@@ -392,10 +505,12 @@ impl Service {
             }
             ICaptureEvent::ClientEntered(handle) => {
                 log::info!("entering client {handle} ...");
+                write_capture_state(true);
                 self.spawn_hook_command(handle, HookKind::Enter);
             }
             ICaptureEvent::ClientLeft(handle) => {
                 log::info!("leaving client {handle} ...");
+                write_capture_state(false);
                 self.spawn_hook_command(handle, HookKind::Leave);
             }
         }
@@ -416,8 +531,26 @@ impl Service {
         }
     }
 
+    fn set_game_mode(&mut self, on: bool) {
+        if self.game_mode == on {
+            self.notify_frontend(FrontendEvent::GameMode(on));
+            return;
+        }
+        self.game_mode = on;
+        self.capture.set_game_mode(on);
+        self.emulation.set_game_mode(on);
+        write_capture_state(false);
+        if on {
+            log::info!("game mode on: mouse stays on this PC");
+        } else {
+            log::info!("game mode off: edge switching is back");
+        }
+        self.notify_frontend(FrontendEvent::GameMode(on));
+    }
+
     fn sync_frontend(&mut self) {
         self.enumerate();
+        self.notify_frontend(FrontendEvent::GameMode(self.game_mode));
         self.notify_frontend(FrontendEvent::EmulationStatus(self.emulation_status));
         self.notify_frontend(FrontendEvent::CaptureStatus(self.capture_status));
         self.notify_frontend(FrontendEvent::PortChanged(self.port, None));
@@ -510,6 +643,12 @@ impl Service {
     }
 
     fn add_client(&mut self) {
+        if self.client_manager.registered_clients().len() >= MAX_PEERS {
+            self.notify_frontend(FrontendEvent::Error(
+                "Lan Mouse works with up to 3 PCs.".into(),
+            ));
+            return;
+        }
         let handle = self.client_manager.add_client();
         log::info!("added client {handle}");
         let (c, s) = self.client_manager.get_state(handle).unwrap();
@@ -649,6 +788,15 @@ impl Service {
                 Err(e) => log::warn!("{kind} hook for client {handle} ({cmd}): {e}"),
             }
         });
+    }
+}
+
+/// Tell the handoff watcher whether this PC has captured the pointer for a
+/// remote client. The edge drop tab stays hidden while that is true.
+fn write_capture_state(captured: bool) {
+    let path = crate::runtime_state_path("lan-mouse-captured");
+    if let Err(e) = fs::write(&path, if captured { "1" } else { "0" }) {
+        log::warn!("could not write capture state: {e}");
     }
 }
 

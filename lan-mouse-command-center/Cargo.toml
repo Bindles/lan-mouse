@@ -1,0 +1,15 @@
+[package]
+name = "lan-mouse-command-center"
+description = "Lightweight network and device command center for Lan Mouse"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+lan-mouse-center = { path = "../lan-mouse-center" }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0.107"
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = { package = "gtk4", version = "0.9.0", features = ["v4_2", "v4_8"] }
+libc = "0.2.148"

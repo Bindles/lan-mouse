@@ -5,6 +5,7 @@ use input_event::{
 };
 
 use async_trait::async_trait;
+use std::collections::HashSet;
 use std::ops::BitOrAssign;
 use std::time::Duration;
 use tokio::task::AbortHandle;
@@ -52,6 +53,8 @@ pub(crate) struct WindowsEmulation {
     repeat_task: Option<AbortHandle>,
     /// modifier keys currently held down on this machine, as Linux keycodes
     held_modifiers: Vec<u32>,
+    /// every key currently held down on this machine, as Linux keycodes
+    held_keys: HashSet<u32>,
 }
 
 impl WindowsEmulation {
@@ -59,7 +62,20 @@ impl WindowsEmulation {
         Ok(Self {
             repeat_task: None,
             held_modifiers: Vec::new(),
+            held_keys: HashSet::new(),
         })
+    }
+
+    /// Release every key we injected, including modifiers that were synced
+    /// from a Modifiers event without a matching Key press. Called when a peer
+    /// leaves or the emulation stops, so no key can stay held on Windows.
+    fn release_all_keys(&mut self) {
+        self.kill_repeat_task();
+        let mut keys: HashSet<u32> = self.held_keys.drain().collect();
+        keys.extend(self.held_modifiers.drain(..));
+        for key in keys {
+            key_event(key, 0);
+        }
     }
 
     fn track_modifier_key(&mut self, key: u32, state: u8) {
@@ -88,10 +104,12 @@ impl WindowsEmulation {
             if wanted && held.is_empty() {
                 key_event(left, 1);
                 self.held_modifiers.push(left);
+                self.held_keys.insert(left);
             } else if !wanted && !held.is_empty() {
                 for k in held {
                     key_event(k, 0);
                     self.held_modifiers.retain(|h| *h != k);
+                    self.held_keys.remove(&k);
                 }
             }
         }
@@ -124,6 +142,11 @@ impl Emulation for WindowsEmulation {
                     key,
                     state,
                 } => {
+                    if state != 0 {
+                        self.held_keys.insert(key);
+                    } else {
+                        self.held_keys.remove(&key);
+                    }
                     if modifier_mask(key).is_some() {
                         // modifiers never auto-repeat; don't cancel the repeat
                         // of a regular key that is still held
@@ -147,9 +170,13 @@ impl Emulation for WindowsEmulation {
 
     async fn create(&mut self, _handle: EmulationHandle) {}
 
-    async fn destroy(&mut self, _handle: EmulationHandle) {}
+    async fn destroy(&mut self, _handle: EmulationHandle) {
+        self.release_all_keys();
+    }
 
-    async fn terminate(&mut self) {}
+    async fn terminate(&mut self) {
+        self.release_all_keys();
+    }
 }
 
 impl WindowsEmulation {

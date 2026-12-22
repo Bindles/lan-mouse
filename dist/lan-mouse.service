@@ -1,0 +1,14 @@
+[Unit]
+Description=Lan Mouse
+# lan mouse needs an active graphical session
+After=graphical-session.target
+# make sure the service terminates with the graphical session
+BindsTo=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/lan-mouse daemon
+# No automatic restart: an idle shutdown stays off until the next login.
+Restart=no
+
+[Install]
+WantedBy=graphical-session.target

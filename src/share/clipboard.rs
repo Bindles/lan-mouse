@@ -100,7 +100,7 @@ pub(crate) fn read() -> Option<ClipData> {
         if let Ok(files) = ctx.get_files() {
             let files: Vec<PathBuf> = files
                 .into_iter()
-                .map(|f| PathBuf::from(f.strip_prefix("file://").unwrap_or(&f)))
+                .filter_map(|f| uri_to_path(&f))
                 .filter(|p| p.exists())
                 .collect();
             if !files.is_empty() {
@@ -143,17 +143,112 @@ pub(crate) fn read() -> Option<ClipData> {
     }
 }
 
+/// Turn a clipboard file entry into a path. On Linux these are `file://`
+/// URIs whose spaces and non-ASCII bytes are percent-encoded; Windows gives
+/// plain paths.
+pub(crate) fn uri_to_path(uri: &str) -> Option<PathBuf> {
+    let Some(rest) = uri.strip_prefix("file://") else {
+        return if uri.is_empty() {
+            None
+        } else {
+            Some(PathBuf::from(uri))
+        };
+    };
+    let path = if let Some(local) = rest.strip_prefix("localhost/") {
+        // `file://localhost/home/...` means `/home/...`
+        format!("/{local}")
+    } else if rest.starts_with('/') {
+        rest.to_string()
+    } else {
+        return None; // a file on another host, not local
+    };
+    let bytes = path.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            let hi = (bytes[i + 1] as char).to_digit(16);
+            let lo = (bytes[i + 2] as char).to_digit(16);
+            if let (Some(hi), Some(lo)) = (hi, lo) {
+                out.push((hi * 16 + lo) as u8);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    Some(PathBuf::from(String::from_utf8_lossy(&out).into_owned()))
+}
+
+/// Turn a local path into a `file://` URI with everything unsafe
+/// percent-encoded, so spaces and non-ASCII names survive paste on Linux.
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub(crate) fn path_to_uri(path: &std::path::Path) -> String {
+    let text = path.to_string_lossy();
+    let mut uri = String::from("file://");
+    for &b in text.as_bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'.' | b'_' | b'~' | b'/' => {
+                uri.push(b as char);
+            }
+            _ => uri.push_str(&format!("%{b:02X}")),
+        }
+    }
+    uri
+}
+
+#[cfg(target_os = "linux")]
+fn write_wayland_files(files: &[PathBuf]) -> Option<Result<(), String>> {
+    use std::io::Write;
+    use std::process::{Command, Stdio};
+    std::env::var_os("WAYLAND_DISPLAY")?;
+    let mut list = String::new();
+    for f in files {
+        list.push_str(&path_to_uri(f));
+        list.push_str("\r\n");
+    }
+    let child = Command::new("wl-copy")
+        .args(["--type", "text/uri-list"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn();
+    let mut child = match child {
+        Ok(c) => c,
+        Err(e) => {
+            log::warn!("wl-copy not available ({e}); using fallback clipboard writer");
+            return None;
+        }
+    };
+    if let Some(mut stdin) = child.stdin.take() {
+        if let Err(e) = stdin.write_all(list.as_bytes()) {
+            return Some(Err(format!("wl-copy: {e}")));
+        }
+    }
+    match child.wait() {
+        Ok(status) if status.success() => Some(Ok(())),
+        Ok(status) => Some(Err(format!("wl-copy failed: {status}"))),
+        Err(e) => Some(Err(format!("wl-copy: {e}"))),
+    }
+}
+
 pub(crate) fn write(data: &ClipData) -> Result<(), String> {
     let ctx = context().ok_or("clipboard unavailable")?;
     match data {
-        ClipData::Files(files) => ctx
-            .set_files(
+        ClipData::Files(files) => {
+            #[cfg(target_os = "linux")]
+            if let Some(result) = write_wayland_files(files) {
+                return result;
+            }
+            ctx.set_files(
                 files
                     .iter()
                     .map(|f| f.to_string_lossy().into_owned())
                     .collect(),
             )
-            .map_err(|e| e.to_string()),
+            .map_err(|e| e.to_string())
+        }
         ClipData::Parts(parts) => {
             let mut contents = Vec::new();
             for (kind, data) in parts {
@@ -255,4 +350,29 @@ pub(crate) fn watch(tx: UnboundedSender<()>) {
             watcher.start_watch();
         })
         .expect("spawn clipboard watcher");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn file_uris_keep_spaces_and_unicode() {
+        let path = PathBuf::from("/home/me/Downloads/Lan Mouse/My File \u{00e9}.txt");
+        let uri = path_to_uri(&path);
+        assert_eq!(
+            uri,
+            "file:///home/me/Downloads/Lan%20Mouse/My%20File%20%C3%A9.txt"
+        );
+        assert_eq!(uri_to_path(&uri), Some(path));
+        assert_eq!(
+            uri_to_path("file://localhost/tmp/a%20b"),
+            Some(PathBuf::from("/tmp/a b"))
+        );
+        assert_eq!(uri_to_path("file://otherhost/tmp/a"), None);
+        assert_eq!(
+            uri_to_path("C:\\Users\\me\\file.txt"),
+            Some(PathBuf::from("C:\\Users\\me\\file.txt"))
+        );
+    }
 }

@@ -1,5 +1,53 @@
 # General Software Architecture
 
+## Safety defaults
+
+Clipboard sharing (`clipboard = true`) is the only multi-PC feature enabled by
+default. File transfer, window handoff, desk messages and the phone page are
+opt-in in `config.toml`, or enabled for the current session by the runtime
+extras flag in `$XDG_RUNTIME_DIR/lan-mouse-extras` (Transfer mode: hold F1 for
+0.65 s, use the Options panel from a 1.8 s long hold, or run
+`lan-mouse extras on`). The flag is cleared on logout and on idle shutdown.
+
+Linux starts mouse sharing at graphical login: `lan-mouse.service` is enabled
+by a symlink in `graphical-session.target.wants` and uses `Restart=no`, so an
+idle shutdown stays off until the next login or until the user clicks **Start
+Lan Mouse**. The handoff unit has no install target and never starts at login;
+it starts only while extras or `handoff = true` is set. Windows does not start
+at login: no Run-key entry and no Startup shortcut. `lan-mouse handoff ensure`
+starts the mouse daemon, creates or refreshes the clickable **Start Lan Mouse**
+launcher (Linux desktop entry; Windows Desktop and Start Menu shortcut), keeps
+Linux login start enabled, and only starts the handoff service/daemon when
+extras or `handoff = true` is set.
+
+F1 works on both PCs while the mouse daemon runs. On Linux the Hyprland
+binding calls `lan-mouse hotkey f1 down|up`. On Windows the mouse daemon
+registers a listener with the input-capture keyboard hook, before input is
+forwarded to another PC; physical F1 events are kept local (injected events
+from the other PC are ignored). Tap toggles game mode through the daemon IPC;
+hold for 650 ms toggles extras (Transfer mode) and starts/stops the handoff
+daemon on Windows (service on Linux). Hold for 1800 ms opens the Options panel
+(`lan-mouse options`, GTK on Linux; not available on Windows yet): the
+tentative 650 ms toggle is undone before the panel opens, so a long hold has no
+other side effect. Options toggles Game mode and Transfer mode, edits the drag
+process JPEG quality and FPS in `handoff.toml` (clamped 20-98 and 1-60,
+restarting the handoff service if it runs) and links to Advanced settings, the
+key sheet and Command Center. Holding F1 during a window drag keeps the drag
+gesture and never opens Options.
+
+When no peer answers for `idle_shutdown_hours` (default 2, `0` disables), the
+mouse daemon exits and the handoff watcher exits (and on Windows stops the
+mouse daemon). `lan-mouse daemon` checks connected clients and incoming
+connections every 30 s; the handoff watcher checks the peer offer port and
+mouse TCP port every 30 s.
+
+Window handoff requires F1 to be held while an allowed window is moved to the
+facing edge, and extras/handoff to be allowed. The sender probes the peer
+offer port before moving or hiding a window, accepts a viewer for 15 s before
+restoring, and restores after 15 s if a viewer drops. Windows does not send
+windows from its drag watcher; only an explicit `handoff send --window|--address`
+call sends a window.
+
 ## Peer Address and Connection Recovery
 
 Activating a client starts its outgoing connection without waiting for captured

@@ -16,6 +16,8 @@ pub enum CliError {
     ServiceNotRunning(#[from] ConnectionError),
     #[error("error communicating with service: {0}")]
     Ipc(#[from] IpcError),
+    #[error("{0}")]
+    Refused(String),
 }
 
 #[derive(Parser, Clone, Debug, PartialEq, Eq)]
@@ -75,11 +77,18 @@ enum CliSubcommand {
     RemoveAuthorizedKey { sha256_fingerprint: String },
     /// save configuration to file
     SaveConfig,
+    /// show a short message on the other PC
+    Note { text: String },
 }
 
 pub async fn run(args: CliArgs) -> Result<(), CliError> {
     execute(args.command).await?;
     Ok(())
+}
+
+/// Show a short message on the linked PC(s) through the running daemon.
+pub async fn note(text: String) -> Result<(), CliError> {
+    execute(CliSubcommand::Note { text }).await
 }
 
 async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
@@ -94,28 +103,32 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
         }) => {
             tx.request(FrontendRequest::Create).await?;
             while let Some(e) = rx.next().await {
-                if let FrontendEvent::Created(handle, _, _) = e? {
-                    if let Some(hostname) = hostname {
-                        tx.request(FrontendRequest::UpdateHostname(handle, Some(hostname)))
-                            .await?;
+                match e? {
+                    FrontendEvent::Created(handle, _, _) => {
+                        if let Some(hostname) = hostname {
+                            tx.request(FrontendRequest::UpdateHostname(handle, Some(hostname)))
+                                .await?;
+                        }
+                        if let Some(port) = port {
+                            tx.request(FrontendRequest::UpdatePort(handle, port))
+                                .await?;
+                        }
+                        if let Some(ips) = ips {
+                            tx.request(FrontendRequest::UpdateFixIps(handle, ips))
+                                .await?;
+                        }
+                        if let Some(enter_hook) = enter_hook {
+                            tx.request(FrontendRequest::UpdateEnterHook(handle, Some(enter_hook)))
+                                .await?;
+                        }
+                        if let Some(leave_hook) = leave_hook {
+                            tx.request(FrontendRequest::UpdateLeaveHook(handle, Some(leave_hook)))
+                                .await?;
+                        }
+                        break;
                     }
-                    if let Some(port) = port {
-                        tx.request(FrontendRequest::UpdatePort(handle, port))
-                            .await?;
-                    }
-                    if let Some(ips) = ips {
-                        tx.request(FrontendRequest::UpdateFixIps(handle, ips))
-                            .await?;
-                    }
-                    if let Some(enter_hook) = enter_hook {
-                        tx.request(FrontendRequest::UpdateEnterHook(handle, Some(enter_hook)))
-                            .await?;
-                    }
-                    if let Some(leave_hook) = leave_hook {
-                        tx.request(FrontendRequest::UpdateLeaveHook(handle, Some(leave_hook)))
-                            .await?;
-                    }
-                    break;
+                    FrontendEvent::Error(message) => return Err(CliError::Refused(message)),
+                    _ => {}
                 }
             }
         }
@@ -172,6 +185,7 @@ async fn execute(cmd: CliSubcommand) -> Result<(), CliError> {
                 .await?
         }
         CliSubcommand::SaveConfig => tx.request(FrontendRequest::SaveConfiguration).await?,
+        CliSubcommand::Note { text } => tx.request(FrontendRequest::Note(text)).await?,
     }
     // Read what the daemon sends before closing: closing a socket with
     // unread data resets the connection (on Windows), and the daemon can

@@ -27,6 +27,15 @@ mod layer_shell;
 #[cfg(windows)]
 mod windows;
 
+/// Windows: listen for physical F1 key down/up (`true` = down). While a
+/// listener is set, F1 is handled locally by Lan Mouse and is not sent to
+/// apps or to the other PC. The callback runs on the keyboard hook thread and
+/// must not block.
+#[cfg(windows)]
+pub fn set_f1_listener(listener: Option<Box<dyn Fn(bool) + Send + Sync>>) {
+    windows::set_f1_listener(listener);
+}
+
 #[cfg(x11)]
 mod x11;
 
@@ -41,6 +50,9 @@ pub enum CaptureEvent {
     Begin,
     /// input event coming from capture handle
     Input(Event),
+    /// the backend released the active capture on its own (rescue hotkey
+    /// or a full input queue); the daemon must release and tell the peer
+    Release,
 }
 
 impl Display for CaptureEvent {
@@ -48,6 +60,7 @@ impl Display for CaptureEvent {
         match self {
             CaptureEvent::Begin => write!(f, "begin capture"),
             CaptureEvent::Input(e) => write!(f, "{e}"),
+            CaptureEvent::Release => write!(f, "release capture"),
         }
     }
 }
@@ -281,7 +294,7 @@ impl Stream for InputCapture {
     }
 }
 
-#[async_trait]
+#[async_trait(?Send)]
 trait Capture: Stream<Item = Result<(Position, CaptureEvent), CaptureError>> + Unpin {
     /// create a new client with the given id
     async fn create(&mut self, pos: Position) -> Result<(), CaptureError>;

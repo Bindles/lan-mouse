@@ -106,6 +106,16 @@ impl Links {
     pub(crate) fn get(&self, fp: &str) -> Option<LinkSender> {
         self.inner.borrow().get(fp).map(|l| l.sender.clone())
     }
+    pub(crate) fn peer_ip(&self, fp: &str) -> Option<IpAddr> {
+        self.inner.borrow().get(fp).map(|l| l.peer_ip)
+    }
+    pub(crate) fn peer_ips(&self) -> HashMap<Fingerprint, IpAddr> {
+        self.inner
+            .borrow()
+            .iter()
+            .map(|(fp, l)| (fp.clone(), l.peer_ip))
+            .collect()
+    }
     fn has_ip(&self, ip: IpAddr) -> bool {
         self.inner.borrow().values().any(|l| l.peer_ip == ip)
     }
@@ -585,6 +595,20 @@ mod tests {
                 let (from, f) = next_frame(&mut ra).await;
                 assert_eq!(from, fb);
                 assert!(matches!(f.header, Header::FilesEnd { batch: 8 }));
+
+                la.get(&fb).unwrap().send(Frame::new(Header::Message {
+                    topic: "prompt".into(),
+                    text: "héllo from 3 PCs".into(),
+                }));
+                let (from, f) = next_frame(&mut rb).await;
+                assert_eq!(from, fa);
+                match f.header {
+                    Header::Message { topic, text } => {
+                        assert_eq!(topic, "prompt");
+                        assert_eq!(text, "héllo from 3 PCs");
+                    }
+                    other => panic!("expected Message frame, got {other:?}"),
+                }
             })
             .await;
     }

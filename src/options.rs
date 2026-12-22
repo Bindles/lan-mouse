@@ -1,0 +1,850 @@
+//! `lan-mouse options`: the panel opened by a long F1 hold.
+//!
+//! The panel switches **Game mode** (lock the mouse and keyboard to this PC
+//! until turned off) and **Transfer mode** (the session extras switch: file
+//! drag, drag process/window handoff, desk messages and the phone page). It
+//! also edits the drag process settings (JPEG quality, frames per second) and
+//! links to Advanced settings, the key sheet and Command Center.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+#[cfg(target_os = "linux")]
+use std::{
+    process::{Command, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
+};
+
+use clap::Args as ClapArgs;
+
+use crate::handoff::HandoffConfig;
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct OptionsArgs {}
+
+/// Snapshot of the live state from `lan-mouse status --json`.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct OptionsState {
+    pub mouse_active: bool,
+    pub game_mode: bool,
+    pub transfer_mode: bool,
+    /// drag process/window handoff is allowed now (Transfer mode or config)
+    pub drag_allowed: bool,
+    pub handoff_active: bool,
+    pub peer: String,
+    pub edge: String,
+    pub allow: Vec<String>,
+}
+
+pub fn parse_status(json: &str) -> Option<OptionsState> {
+    let v: serde_json::Value = serde_json::from_str(json.trim()).ok()?;
+    let mouse_active = v["services"]["mouse_active"].as_bool().unwrap_or(false);
+    let game_mode = v["game_mode"].as_bool().unwrap_or(false);
+    let transfer_mode = v["extras"].as_bool().unwrap_or(false);
+    let handoff_active = v["handoff"]["active"].as_bool().unwrap_or(false);
+    let edge = v["handoff"]["edge"]
+        .as_str()
+        .filter(|s| !s.is_empty() && *s != "-")
+        .unwrap_or("left")
+        .to_string();
+    let peer = v["handoff"]["peer"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string)
+        .or_else(|| {
+            v["peer"]["name"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .or_else(|| {
+            v["peer"]["ip"]
+                .as_str()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .map(str::to_string)
+        })
+        .unwrap_or_else(|| "other PC".to_string());
+    let allow = v["handoff"]["allow"]
+        .as_array()
+        .map(|list| {
+            list.iter()
+                .filter_map(|item| item.as_str().map(str::to_string))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some(OptionsState {
+        mouse_active,
+        game_mode,
+        transfer_mode,
+        drag_allowed: transfer_mode,
+        handoff_active,
+        peer,
+        edge,
+        allow,
+    })
+}
+
+pub fn drag_status_text(state: &OptionsState) -> String {
+    if state.drag_allowed {
+        format!(
+            "File and process drag are ON. Hold F1 and drag an allowed window to the {} edge, or drag files there.",
+            state.edge
+        )
+    } else {
+        "File and process drag are OFF. Turn on Transfer mode to drag files or a process/window to the other PC."
+            .to_string()
+    }
+}
+
+pub fn drag_detail_text(state: &OptionsState) -> String {
+    format!(
+        "Other PC: {}  -  Edge: {}  -  Handoff service: {}",
+        state.peer,
+        state.edge,
+        if state.handoff_active {
+            "running"
+        } else {
+            "stopped"
+        }
+    )
+}
+
+pub fn allow_summary(allow: &[String]) -> String {
+    if allow.is_empty() {
+        return "Allowed apps: (none)".to_string();
+    }
+    let shown: Vec<&str> = allow.iter().take(12).map(String::as_str).collect();
+    if allow.len() > shown.len() {
+        format!(
+            "Allowed apps ({}): {} and {} more",
+            allow.len(),
+            shown.join(", "),
+            allow.len() - shown.len()
+        )
+    } else {
+        format!("Allowed apps ({}): {}", allow.len(), shown.join(", "))
+    }
+}
+
+pub fn handoff_path() -> Option<PathBuf> {
+    crate::config::default_config_path()
+        .ok()
+        .and_then(|path| path.parent().map(|dir| dir.join("handoff.toml")))
+}
+
+pub fn load_drag_settings(path: &Path) -> HandoffConfig {
+    if let Ok(text) = fs::read_to_string(path) {
+        if let Ok(cfg) = toml::from_str::<HandoffConfig>(&text) {
+            return cfg;
+        }
+    }
+    HandoffConfig::default()
+}
+
+/// Clamp and save JPEG quality and FPS. Other handoff settings stay as they are.
+pub fn save_drag_settings(path: &Path, quality: u8, fps: u32) -> Result<HandoffConfig, String> {
+    let mut cfg = load_drag_settings(path);
+    cfg.jpeg_quality = quality.clamp(20, 98);
+    cfg.max_fps = fps.clamp(1, 60);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("create config dir: {e}"))?;
+    }
+    let body = toml::to_string_pretty(&cfg).map_err(|e| format!("encode handoff.toml: {e}"))?;
+    fs::write(path, body).map_err(|e| format!("write handoff.toml: {e}"))?;
+    Ok(cfg)
+}
+
+pub fn run(_args: OptionsArgs) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        show_window()
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        Err("the Options panel is not available on this OS yet".into())
+    }
+}
+
+/// Open the Options panel in a new process (used by the long F1 hold).
+pub fn spawn_open() {
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::{Command, Stdio};
+        let exe = crate::current_exe().unwrap_or_else(|_| PathBuf::from("lan-mouse"));
+        if let Err(e) = Command::new(exe)
+            .arg("options")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+        {
+            log::warn!("could not open the Options panel: {e}");
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        log::info!("the Options panel is not available on this OS yet");
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn self_command(args: &[String]) -> bool {
+    let Ok(exe) = crate::current_exe() else {
+        return false;
+    };
+    Command::new(exe)
+        .args(args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status()
+        .map(|status| status.success())
+        .unwrap_or(false)
+}
+
+#[cfg(target_os = "linux")]
+fn run_self_background(args: Vec<String>) {
+    let _ = std::thread::Builder::new()
+        .name("lan-mouse-options-action".into())
+        .spawn(move || {
+            let _ = self_command(&args);
+        });
+}
+
+#[cfg(target_os = "linux")]
+fn read_status() -> Option<OptionsState> {
+    let exe = crate::current_exe().ok()?;
+    let out = Command::new(exe).args(["status", "--json"]).output().ok()?;
+    if !out.status.success() {
+        return None;
+    }
+    let mut state = parse_status(&String::from_utf8_lossy(&out.stdout))?;
+    state.drag_allowed = state.transfer_mode || crate::extras::persistent_handoff();
+    Some(state)
+}
+
+#[cfg(target_os = "linux")]
+fn find_binary(name: &str) -> Option<PathBuf> {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            let candidate = dir.join(name);
+            if candidate.is_file() {
+                return Some(candidate);
+            }
+        }
+    }
+    if let Some(home) = std::env::var_os("HOME") {
+        let candidate = PathBuf::from(home).join(".local/bin").join(name);
+        if candidate.is_file() {
+            return Some(candidate);
+        }
+    }
+    let path = std::env::var_os("PATH")?;
+    std::env::split_paths(&path)
+        .map(|dir| dir.join(name))
+        .find(|candidate| candidate.is_file())
+}
+
+#[cfg(target_os = "linux")]
+fn sync_switch(sw: &gtk::Switch, syncing: &AtomicBool, value: bool) {
+    if sw.is_active() != value {
+        syncing.store(true, Ordering::SeqCst);
+        sw.set_active(value);
+        syncing.store(false, Ordering::SeqCst);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn save_drag_ui(quality: u8, fps: u32, notice: &gtk::Label) {
+    let Some(path) = handoff_path() else {
+        notice.set_text("Could not find the config folder.");
+        return;
+    };
+    match save_drag_settings(&path, quality, fps) {
+        Ok(cfg) => {
+            notice.set_text(&format!(
+                "Drag settings saved: quality {}, {} fps. The handoff service restarts to use them.",
+                cfg.jpeg_quality, cfg.max_fps
+            ));
+            let _ = std::thread::Builder::new()
+                .name("lan-mouse-handoff-restart".into())
+                .spawn(|| {
+                    let _ = Command::new("systemctl")
+                        .args(["--user", "try-restart", "lan-mouse-handoff.service"])
+                        .stdin(Stdio::null())
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                });
+        }
+        Err(e) => notice.set_text(&format!("Could not save drag settings: {e}")),
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn wire_drag_spin(
+    spin: &gtk::SpinButton,
+    quality: bool,
+    other: &gtk::SpinButton,
+    notice: &gtk::Label,
+) {
+    let other = other.clone();
+    let notice = notice.clone();
+    spin.connect_value_changed(move |spin| {
+        let (q, f) = if quality {
+            (
+                spin.value().round().clamp(20.0, 98.0) as u8,
+                other.value().round().clamp(1.0, 60.0) as u32,
+            )
+        } else {
+            (
+                other.value().round().clamp(20.0, 98.0) as u8,
+                spin.value().round().clamp(1.0, 60.0) as u32,
+            )
+        };
+        save_drag_ui(q, f, &notice);
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn show_window() -> Result<(), String> {
+    use gtk::prelude::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    gtk::init().map_err(|e| format!("gtk init: {e}"))?;
+    let css = gtk::CssProvider::new();
+    css.load_from_data(
+        r#"
+        window.options-window { background: #0d1117; color: #e6e8eb; }
+        .opt-root { padding: 22px 24px 18px 24px; }
+        .opt-kicker { font-size: 11px; font-weight: 700; letter-spacing: 0.12em; color: #60a5fa; }
+        .opt-title { font-size: 26px; font-weight: 800; color: #f4f6f8; }
+        .opt-status { font-size: 12px; color: #a9b2c3; }
+        .opt-section { font-size: 12px; font-weight: 700; letter-spacing: 0.08em; color: #8b93a1; }
+        .opt-card { background: #171b22; border: 1px solid #232a36; border-radius: 14px; padding: 14px; }
+        .opt-card-on { border-color: #2c6a4a; background-color: #12251b; }
+        .opt-card-title { font-size: 16px; font-weight: 700; color: #f4f6f8; }
+        .opt-desc { font-size: 13px; color: #cdd3de; }
+        .opt-hint { font-size: 12px; color: #8b93a1; }
+        .opt-note { font-size: 12px; color: #60a5fa; }
+        .opt-btn { background: #202531; border: 1px solid #2c3340; border-radius: 9px; color: #e6e8eb; padding: 7px 12px; font-size: 13px; }
+        .opt-btn:hover { background: #2b3344; }
+        .opt-btn-primary { background: #2563eb; border: 1px solid #3b82f6; border-radius: 9px; color: #ffffff; font-weight: 700; padding: 8px 14px; font-size: 13px; }
+        .opt-btn-primary:hover { background: #1d4ed8; }
+        "#,
+    );
+    if let Some(display) = gtk::gdk::Display::default() {
+        gtk::style_context_add_provider_for_display(
+            &display,
+            &css,
+            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+        );
+    }
+
+    let app = gtk::Application::builder()
+        .application_id("de.feschber.LanMouse.Options")
+        .build();
+    let built = Rc::new(Cell::new(false));
+    app.connect_activate(move |app| {
+        if built.get() {
+            if let Some(window) = app.active_window() {
+                window.present();
+            }
+            return;
+        }
+        built.set(true);
+
+        let window = gtk::ApplicationWindow::builder()
+            .application(app)
+            .title("Lan Mouse Options")
+            .default_width(620)
+            .default_height(780)
+            .build();
+        window.add_css_class("options-window");
+
+        let root = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        root.add_css_class("opt-root");
+        let kicker = gtk::Label::new(Some("LAN MOUSE"));
+        kicker.add_css_class("opt-kicker");
+        kicker.set_xalign(0.0);
+        let title = gtk::Label::new(Some("Options"));
+        title.add_css_class("opt-title");
+        title.set_xalign(0.0);
+        let status_label = gtk::Label::new(Some("Reading state..."));
+        status_label.add_css_class("opt-status");
+        status_label.set_xalign(0.0);
+        status_label.set_wrap(true);
+        root.append(&kicker);
+        root.append(&title);
+        root.append(&status_label);
+
+        let start_btn = gtk::Button::with_label("Start Lan Mouse");
+        start_btn.add_css_class("opt-btn-primary");
+        start_btn.set_halign(gtk::Align::Start);
+        start_btn.set_visible(false);
+        root.append(&start_btn);
+
+        // Game mode card
+        let game_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        game_card.add_css_class("opt-card");
+        let game_head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let game_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        game_text.set_hexpand(true);
+        let game_title = gtk::Label::new(Some("Game mode"));
+        game_title.add_css_class("opt-card-title");
+        game_title.set_xalign(0.0);
+        let game_desc = gtk::Label::new(Some(
+            "Lock the mouse and keyboard to this PC. Stays on until you turn it off.",
+        ));
+        game_desc.add_css_class("opt-desc");
+        game_desc.set_xalign(0.0);
+        game_desc.set_wrap(true);
+        game_text.append(&game_title);
+        game_text.append(&game_desc);
+        let game_switch = gtk::Switch::new();
+        game_switch.set_valign(gtk::Align::Center);
+        game_switch.set_tooltip_text(Some("Tap F1 also toggles Game mode."));
+        game_head.append(&game_text);
+        game_head.append(&game_switch);
+        let game_state = gtk::Label::new(Some("Off"));
+        game_state.add_css_class("opt-hint");
+        game_state.set_xalign(0.0);
+        game_state.set_wrap(true);
+        game_card.append(&game_head);
+        game_card.append(&game_state);
+        root.append(&game_card);
+
+        // Transfer mode card
+        let transfer_card = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        transfer_card.add_css_class("opt-card");
+        let transfer_head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let transfer_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
+        transfer_text.set_hexpand(true);
+        let transfer_title = gtk::Label::new(Some("Transfer mode: process and file dragging"));
+        transfer_title.add_css_class("opt-card-title");
+        transfer_title.set_xalign(0.0);
+        let transfer_desc = gtk::Label::new(Some(
+            "Turn on to allow file drag, drag a process or window, desk messages and the phone page for this session.",
+        ));
+        transfer_desc.add_css_class("opt-desc");
+        transfer_desc.set_xalign(0.0);
+        transfer_desc.set_wrap(true);
+        transfer_text.append(&transfer_title);
+        transfer_text.append(&transfer_desc);
+        let transfer_switch = gtk::Switch::new();
+        transfer_switch.set_valign(gtk::Align::Center);
+        transfer_switch.set_tooltip_text(Some("Hold F1 for 0.65 s also toggles Transfer mode."));
+        transfer_head.append(&transfer_text);
+        transfer_head.append(&transfer_switch);
+        let transfer_state = gtk::Label::new(Some("Off"));
+        transfer_state.add_css_class("opt-hint");
+        transfer_state.set_xalign(0.0);
+        transfer_state.set_wrap(true);
+        transfer_card.append(&transfer_head);
+        transfer_card.append(&transfer_state);
+        root.append(&transfer_card);
+
+        // Drag process and advanced settings
+        let section = gtk::Label::new(Some("DRAG PROCESS AND ADVANCED SETTINGS"));
+        section.add_css_class("opt-section");
+        section.set_xalign(0.0);
+        root.append(&section);
+
+        let drag_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        drag_card.add_css_class("opt-card");
+        let drag_title = gtk::Label::new(Some("Drag process or window to the other PC"));
+        drag_title.add_css_class("opt-card-title");
+        drag_title.set_xalign(0.0);
+        let drag_status = gtk::Label::new(Some("Reading state..."));
+        drag_status.add_css_class("opt-desc");
+        drag_status.set_xalign(0.0);
+        drag_status.set_wrap(true);
+        let drag_detail = gtk::Label::new(Some(""));
+        drag_detail.add_css_class("opt-hint");
+        drag_detail.set_xalign(0.0);
+        drag_detail.set_wrap(true);
+        drag_card.append(&drag_title);
+        drag_card.append(&drag_status);
+        drag_card.append(&drag_detail);
+
+        let initial_cfg = handoff_path()
+            .map(|path| load_drag_settings(&path))
+            .unwrap_or_default();
+        let quality_spin = gtk::SpinButton::with_range(20.0, 98.0, 1.0);
+        quality_spin.set_numeric(true);
+        quality_spin.set_digits(0);
+        quality_spin.set_increments(1.0, 5.0);
+        quality_spin.set_value(initial_cfg.jpeg_quality.clamp(20, 98) as f64);
+        let fps_spin = gtk::SpinButton::with_range(1.0, 60.0, 1.0);
+        fps_spin.set_numeric(true);
+        fps_spin.set_digits(0);
+        fps_spin.set_increments(1.0, 5.0);
+        fps_spin.set_value(initial_cfg.max_fps.clamp(1, 60) as f64);
+
+        let quality_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let quality_label = gtk::Label::new(Some("JPEG quality (20-98)"));
+        quality_label.add_css_class("opt-desc");
+        quality_label.set_xalign(0.0);
+        quality_label.set_hexpand(true);
+        quality_row.append(&quality_label);
+        quality_row.append(&quality_spin);
+        let fps_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let fps_label = gtk::Label::new(Some("Frames per second (1-60)"));
+        fps_label.add_css_class("opt-desc");
+        fps_label.set_xalign(0.0);
+        fps_label.set_hexpand(true);
+        fps_row.append(&fps_label);
+        fps_row.append(&fps_spin);
+        drag_card.append(&quality_row);
+        drag_card.append(&fps_row);
+
+        let allow_label = gtk::Label::new(Some("Allowed apps: ..."));
+        allow_label.add_css_class("opt-hint");
+        allow_label.set_xalign(0.0);
+        allow_label.set_wrap(true);
+        drag_card.append(&allow_label);
+
+        let links_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let advanced_btn = gtk::Button::with_label("Advanced settings");
+        advanced_btn.add_css_class("opt-btn");
+        advanced_btn.set_tooltip_text(Some(
+            "Open the full Lan Mouse settings in Advanced view: screens, authorized devices and drag process.",
+        ));
+        let keys_btn = gtk::Button::with_label("Key sheet");
+        keys_btn.add_css_class("opt-btn");
+        let command_btn = gtk::Button::with_label("Command Center");
+        command_btn.add_css_class("opt-btn");
+        links_row.append(&advanced_btn);
+        links_row.append(&keys_btn);
+        links_row.append(&command_btn);
+        drag_card.append(&links_row);
+        root.append(&drag_card);
+
+        let notice = gtk::Label::new(Some(""));
+        notice.add_css_class("opt-note");
+        notice.set_xalign(0.0);
+        notice.set_wrap(true);
+        root.append(&notice);
+
+        let footer_row = gtk::Box::new(gtk::Orientation::Horizontal, 10);
+        let foot = gtk::Label::new(Some(
+            "Tap F1: lock mouse  |  Hold F1 0.65 s: Transfer mode  |  Hold F1 1.8 s: Options  |  SUPER + F1: key sheet  |  Esc: close",
+        ));
+        foot.add_css_class("opt-hint");
+        foot.set_xalign(0.0);
+        foot.set_wrap(true);
+        foot.set_hexpand(true);
+        let close_btn = gtk::Button::with_label("Close");
+        close_btn.add_css_class("opt-btn");
+        footer_row.append(&foot);
+        footer_row.append(&close_btn);
+        root.append(&footer_row);
+
+        let scroll = gtk::ScrolledWindow::new();
+        scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        scroll.set_child(Some(&root));
+        window.set_child(Some(&scroll));
+
+        let syncing = Arc::new(AtomicBool::new(false));
+        {
+            let syncing = syncing.clone();
+            game_switch.connect_state_set(move |_, want| {
+                if !syncing.load(Ordering::SeqCst) {
+                    run_self_background(vec![
+                        "game".into(),
+                        if want { "on" } else { "off" }.into(),
+                    ]);
+                }
+                gtk::glib::Propagation::Proceed
+            });
+        }
+        {
+            let syncing = syncing.clone();
+            transfer_switch.connect_state_set(move |_, want| {
+                if !syncing.load(Ordering::SeqCst) {
+                    run_self_background(vec![
+                        "extras".into(),
+                        if want { "on" } else { "off" }.into(),
+                    ]);
+                }
+                gtk::glib::Propagation::Proceed
+            });
+        }
+        wire_drag_spin(&quality_spin, true, &fps_spin, &notice);
+        wire_drag_spin(&fps_spin, false, &quality_spin, &notice);
+
+        let action_notice: Arc<Mutex<Option<String>>> = Arc::new(Mutex::new(None));
+        {
+            let status_label = status_label.clone();
+            let action_notice = action_notice.clone();
+            start_btn.connect_clicked(move |button| {
+                button.set_sensitive(false);
+                status_label.set_text("Starting Lan Mouse...");
+                let action_notice = action_notice.clone();
+                let _ = std::thread::Builder::new()
+                    .name("lan-mouse-options-start".into())
+                    .spawn(move || {
+                        let ok = self_command(&["handoff".into(), "ensure".into()]);
+                        if let Ok(mut guard) = action_notice.lock() {
+                            *guard = Some(if ok {
+                                "Lan Mouse start checked. Reconnecting...".to_string()
+                            } else {
+                                "Could not start Lan Mouse. Try again in a moment.".to_string()
+                            });
+                        }
+                    });
+            });
+        }
+        {
+            let notice = notice.clone();
+            advanced_btn.connect_clicked(move |_| {
+                let Some(exe) = find_binary("lan-mouse-ui") else {
+                    notice.set_text("Could not find lan-mouse-ui. Install the Settings app first.");
+                    return;
+                };
+                match Command::new(exe).arg("--advanced").spawn() {
+                    Ok(_) => notice.set_text("Advanced settings opened."),
+                    Err(e) => notice.set_text(&format!("Could not open Advanced settings: {e}")),
+                }
+            });
+        }
+        {
+            let notice = notice.clone();
+            keys_btn.connect_clicked(move |_| {
+                if !self_command(&["keys".into()]) {
+                    notice.set_text("Could not open the key sheet.");
+                }
+            });
+        }
+        {
+            let notice = notice.clone();
+            command_btn.connect_clicked(move |_| {
+                let Some(exe) = find_binary("lan-mouse-command-center") else {
+                    notice.set_text("Could not find lan-mouse-command-center.");
+                    return;
+                };
+                match Command::new(exe).spawn() {
+                    Ok(_) => notice.set_text("Command Center opened."),
+                    Err(e) => notice.set_text(&format!("Could not open Command Center: {e}")),
+                }
+            });
+        }
+        {
+            let window = window.clone();
+            close_btn.connect_clicked(move |_| window.close());
+        }
+
+        let stop = Arc::new(AtomicBool::new(false));
+        {
+            let stop = stop.clone();
+            window.connect_close_request(move |_| {
+                stop.store(true, Ordering::SeqCst);
+                gtk::glib::Propagation::Proceed
+            });
+        }
+        {
+            let win_for_key = window.clone();
+            let key = gtk::EventControllerKey::new();
+            key.set_propagation_phase(gtk::PropagationPhase::Capture);
+            key.connect_key_pressed(move |_, keyval, _, _| {
+                if keyval == gtk::gdk::Key::Escape {
+                    win_for_key.close();
+                    gtk::glib::Propagation::Stop
+                } else {
+                    gtk::glib::Propagation::Proceed
+                }
+            });
+            window.add_controller(key);
+        }
+
+        let latest: Arc<Mutex<Option<OptionsState>>> = Arc::new(Mutex::new(None));
+        {
+            let latest = latest.clone();
+            let stop = stop.clone();
+            let _ = std::thread::Builder::new()
+                .name("lan-mouse-options-poll".into())
+                .spawn(move || {
+                    while !stop.load(Ordering::Relaxed) {
+                        let state = read_status();
+                        if let Ok(mut guard) = latest.lock() {
+                            *guard = state;
+                        }
+                        // Status is also read by the GTK timer; 1 s keeps the
+                        // panel responsive without spawning a process every 500 ms.
+                        for _ in 0..10 {
+                            if stop.load(Ordering::Relaxed) {
+                                return;
+                            }
+                            std::thread::sleep(Duration::from_millis(100));
+                        }
+                    }
+                });
+        }
+
+        {
+            let latest = latest.clone();
+            let syncing = syncing.clone();
+            let stop = stop.clone();
+            let action_notice = action_notice.clone();
+            let notice = notice.clone();
+            let status_label = status_label.clone();
+            let game_switch = game_switch.clone();
+            let game_state = game_state.clone();
+            let game_card = game_card.clone();
+            let transfer_switch = transfer_switch.clone();
+            let transfer_state = transfer_state.clone();
+            let transfer_card = transfer_card.clone();
+            let drag_status = drag_status.clone();
+            let drag_detail = drag_detail.clone();
+            let allow_label = allow_label.clone();
+            let start_btn = start_btn.clone();
+            gtk::glib::timeout_add_local(Duration::from_millis(200), move || {
+                if stop.load(Ordering::Relaxed) {
+                    return gtk::glib::ControlFlow::Break;
+                }
+                if let Ok(mut guard) = action_notice.lock() {
+                    if let Some(message) = guard.take() {
+                        notice.set_text(&message);
+                    }
+                }
+                let snapshot = latest.lock().ok().and_then(|guard| guard.clone());
+                let Some(state) = snapshot else {
+                    status_label.set_text("Waiting for Lan Mouse...");
+                    return gtk::glib::ControlFlow::Continue;
+                };
+                status_label.set_text(&format!(
+                    "Mouse sharing: {}   |   Game mode: {}   |   Transfer mode: {}",
+                    if state.mouse_active { "on" } else { "off" },
+                    if state.game_mode { "ON" } else { "OFF" },
+                    if state.transfer_mode { "ON" } else { "OFF" }
+                ));
+                sync_switch(&game_switch, &syncing, state.game_mode);
+                sync_switch(&transfer_switch, &syncing, state.transfer_mode);
+                game_switch.set_sensitive(state.mouse_active);
+                if state.game_mode {
+                    game_card.add_css_class("opt-card-on");
+                } else {
+                    game_card.remove_css_class("opt-card-on");
+                }
+                if state.transfer_mode {
+                    transfer_card.add_css_class("opt-card-on");
+                } else {
+                    transfer_card.remove_css_class("opt-card-on");
+                }
+                game_state.set_text(if !state.mouse_active {
+                    "Lan Mouse is off. Start it first to use Game mode."
+                } else if state.game_mode {
+                    "On. The mouse and keyboard stay on this PC until you turn this off."
+                } else {
+                    "Off. Tap F1 also toggles Game mode."
+                });
+                transfer_state.set_text(if state.transfer_mode {
+                    "On. Process and file dragging, handoff, messages and phone page are allowed for this session."
+                } else {
+                    "Off. Turn on to drag files or a process/window. Hold F1 for 0.65 s also toggles Transfer mode."
+                });
+                drag_status.set_text(&drag_status_text(&state));
+                drag_detail.set_text(&drag_detail_text(&state));
+                allow_label.set_text(&allow_summary(&state.allow));
+                start_btn.set_visible(!state.mouse_active);
+                start_btn.set_sensitive(true);
+                gtk::glib::ControlFlow::Continue
+            });
+        }
+
+        window.present();
+    });
+    // Do not pass Lan Mouse global flags (for example --config) to GTK.
+    let _ = app.run_with_args::<&str>(&[]);
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn parse_status_reads_modes_and_drag_info() {
+        let json = r#"{
+            "schema": 2,
+            "services": {"mouse_active": true, "handoff_active": true},
+            "peer": {"name": "ASUS-TUF-Z790", "ip": "10.0.0.184", "edge": "left"},
+            "game_mode": true,
+            "extras": true,
+            "handoff": {
+                "active": true,
+                "peer": "10.0.0.184",
+                "edge": "left",
+                "allow": ["foot", "alacritty"]
+            }
+        }"#;
+        let state = parse_status(json).unwrap();
+        assert!(state.mouse_active);
+        assert!(state.game_mode);
+        assert!(state.transfer_mode);
+        assert!(state.drag_allowed);
+        assert!(state.handoff_active);
+        assert_eq!(state.edge, "left");
+        assert_eq!(state.peer, "10.0.0.184");
+        assert_eq!(
+            state.allow,
+            vec!["foot".to_string(), "alacritty".to_string()]
+        );
+        assert!(drag_status_text(&state).contains("Hold F1"));
+        assert!(drag_detail_text(&state).contains("left"));
+        assert!(allow_summary(&state.allow).contains("foot"));
+        assert!(parse_status("not json").is_none());
+    }
+
+    #[test]
+    fn drag_text_follows_transfer_mode() {
+        let mut state = OptionsState {
+            transfer_mode: false,
+            drag_allowed: false,
+            edge: "right".into(),
+            ..Default::default()
+        };
+        assert!(drag_status_text(&state).contains("Turn on Transfer mode"));
+        state.transfer_mode = true;
+        state.drag_allowed = true;
+        assert!(drag_status_text(&state).contains("right edge"));
+    }
+
+    #[test]
+    fn drag_settings_keep_other_fields_and_clamp() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0);
+        let dir = std::env::temp_dir().join(format!(
+            "lan-mouse-options-test-{}-{nanos}",
+            std::process::id()
+        ));
+        let path = dir.join("handoff.toml");
+        fs::create_dir_all(&dir).unwrap();
+        let original = "allow = [\"foot\", \"kitty\"]\npeer_ip = \"10.0.0.184\"\noffer_port = 4243\nedge = \"left\"\njpeg_quality = 70\nmax_fps = 15\n";
+        fs::write(&path, original).unwrap();
+        let saved = save_drag_settings(&path, 200, 0).unwrap();
+        assert_eq!(saved.jpeg_quality, 98);
+        assert_eq!(saved.max_fps, 1);
+        let text = fs::read_to_string(&path).unwrap();
+        let reloaded: HandoffConfig = toml::from_str(&text).unwrap();
+        assert_eq!(reloaded.jpeg_quality, 98);
+        assert_eq!(reloaded.max_fps, 1);
+        assert_eq!(reloaded.edge.as_deref(), Some("left"));
+        assert_eq!(reloaded.peer_ip.as_deref(), Some("10.0.0.184"));
+        assert_eq!(
+            reloaded.allow,
+            vec!["foot".to_string(), "kitty".to_string()]
+        );
+        let _ = fs::remove_dir_all(&dir);
+    }
+}

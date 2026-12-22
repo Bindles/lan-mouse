@@ -132,25 +132,13 @@ machine configuration in `C:\ProgramData\lan-mouse`. Install the service
 from an administrator-controlled binary directory. Use `lan-mouse.exe status`
 to query it and `lan-mouse.exe uninstall` to remove it.
 
-### Start the daemon at sign-in on Windows
+### Start the daemon on Windows (manual)
 
-For ordinary desktop use, run `lan-mouse.exe daemon` as your signed-in user.
-To start it automatically without a console window, create an **At log on**
-task in Task Scheduler for that account. Select **Run only when user is logged
-on**, leave **Run with highest privileges** unchecked, and disable the
-execution time limit. Configure the action to start
-`C:\Windows\System32\conhost.exe` with arguments like these, using the path
-to your installed binary:
-
-```text
---headless "C:\Apps\Lan Mouse\lan-mouse.exe" daemon
-```
-
-The daemon uses the signed-in user's configuration and certificate. The
-scheduled task and the Windows service are alternative launchers. If stopping
-the task leaves its child running, end the Lan Mouse daemon before restarting
-the task. For diagnosis, run `lan-mouse.exe daemon` in a terminal after
-stopping the existing daemon.
+This build does not start at login on Windows. Click **Start Lan Mouse** on the
+Desktop or in the Start Menu after you sign in. It runs the daemon without a
+console window. Do not add a Startup folder shortcut or a Task Scheduler task.
+For diagnosis, run `lan-mouse.exe daemon` in a terminal after stopping the
+existing daemon.
 
 On Linux, use the [systemd user service](#systemd-service) to run the same
 `daemon` command with access to the graphical session and clipboard.
@@ -347,6 +335,23 @@ To avoid building GTK from source, it is possible to disable
 the gtk frontend (see conditional compilation).
 </details>
 
+## Safety defaults and keys
+
+- Clipboard sharing is on by default. File transfer, desk messages, the phone page and window handoff are off until you set them `true` in `config.toml` or turn on Transfer mode for this session.
+- On Linux, mouse and keyboard sharing start at graphical login. On Windows, Lan Mouse does not start at login: click **Start Lan Mouse** on the Desktop or in the Start Menu. On either PC, **Start Lan Mouse** (or `lan-mouse handoff ensure`) starts or repairs mouse and keyboard sharing by hand.
+- If no peer is seen for 2 hours, Lan Mouse shuts itself off (`idle_shutdown_hours = 2`; set `0` to disable).
+- **Tap F1**: lock the mouse and keyboard to this PC (game mode), for example while playing a game. Tap again to unlock. This works on both PCs while Lan Mouse runs.
+- **Hold F1** for about 0.65 s: turn **Transfer mode** (the session extras switch) on or off. It allows file drag and process/window dragging, desk messages and the phone page for this session. They stay off by default.
+- **Hold F1** for about 1.8 s: open **Options**. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Transfer mode** on or off, change drag process settings (JPEG quality, frames per second, allowed apps), and open Advanced settings, the key sheet or Command Center. A long hold does not change Transfer mode by itself.
+- **SUPER + F1**: open the key sheet (`lan-mouse keys`; use `lan-mouse keys --print` in a terminal).
+- Window handoff starts only with F1 held, only while Transfer mode is on (or `handoff = true`), and only after the other PC answers. A plain edge drag keeps the window on this PC. Windows never sends a dragged window automatically.
+
+### Options panel (Linux)
+
+Hold **F1** for about 1.8 s to open **Options**. The **Game mode** switch locks the mouse and keyboard to this PC until you turn it off. The **Transfer mode: process and file dragging** switch opts in to file drag and process/window dragging from the same menu. The panel also sets drag JPEG quality and frames per second, and opens Advanced settings, the key sheet and Command Center.
+
+<img src="dist/screenshot-options-linux.png" alt="Lan Mouse Options panel with Game mode and Transfer mode switches" width="560">
+
 ## Usage
 <details>
     <summary>Gtk Frontend</summary>
@@ -398,15 +403,14 @@ lan-mouse daemon
 
 ## Systemd Service
 
-In order to start lan-mouse with a graphical session automatically,
-the [systemd-service](service/lan-mouse.service) can be used:
-
-Copy the file to `~/.config/systemd/user/` and enable the service:
+The project Linux unit (`dist/lan-mouse.service`) starts at graphical login. The
+upstream [systemd-service](service/lan-mouse.service) example below is opt-in:
+copy the file to `~/.config/systemd/user/` and start it by hand when needed.
 
 ```sh
 cp service/lan-mouse.service ~/.config/systemd/user
 systemctl --user daemon-reload
-systemctl --user enable --now lan-mouse.service
+systemctl --user start lan-mouse.service
 ```
 > [!Important]
 > Make sure to point `ExecStart=/usr/bin/lan-mouse daemon` to the actual `lan-mouse` binary (in case it is not under `/usr/bin`, e.g. when installed manually.
@@ -436,9 +440,19 @@ port = 4242
 # share the clipboard (text, rich text, images) with connected devices
 # (defaults to true)
 clipboard = true
+# everything else is opt-in (defaults to false); hold F1 (Transfer mode) or run
+# `lan-mouse extras on` to turn on extras for this session
 # send files copied in the file manager to connected devices; once
-# received they are put on the clipboard, ready to paste (defaults to true)
-file_transfer = true
+# received they are put on the clipboard, ready to paste
+file_transfer = false
+# window handoff and file drag to the other PC
+handoff = false
+# desk messages, notes and send/listen bus
+messages = false
+# phone page web server on port 8787
+phone = false
+# shut Lan Mouse off after this many hours with no peer (0 = never)
+idle_shutdown_hours = 2
 # copied files larger than this in total (MiB) are not sent (defaults to 2048)
 file_auto_limit_mb = 2048
 # where received files are stored (defaults to Downloads/Lan Mouse)

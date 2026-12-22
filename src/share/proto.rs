@@ -37,6 +37,15 @@ pub(crate) struct FileEntry {
 #[serde(tag = "t", rename_all = "snake_case")]
 pub(crate) enum Header {
     Ping,
+    /// short text prompt from the other PC, shown as a desktop note
+    Note {
+        text: String,
+    },
+    /// typed PC bus message; only topic `note` shows a desktop note
+    Message {
+        topic: String,
+        text: String,
+    },
     /// clipboard contents; the body holds the parts back to back
     Clip {
         parts: Vec<ClipPart>,
@@ -46,6 +55,9 @@ pub(crate) enum Header {
         batch: u64,
         entries: Vec<FileEntry>,
         total: u64,
+        /// open received files on the target PC when they arrive
+        #[serde(default)]
+        open: bool,
     },
     /// a chunk of entry `index`; the body holds the data
     FileData {
@@ -127,5 +139,21 @@ mod tests {
         let back = read_frame(&mut buf.as_slice()).await.unwrap();
         assert_eq!(back.body, b"hello");
         assert!(matches!(back.header, Header::Clip { ref parts } if parts.len() == 1));
+    }
+
+    #[tokio::test]
+    async fn message_roundtrip() {
+        let frame = Frame::new(Header::Message {
+            topic: "prompt".into(),
+            text: "hello world".into(),
+        });
+        let mut buf = Vec::new();
+        write_frame(&mut buf, &frame).await.unwrap();
+        let back = read_frame(&mut buf.as_slice()).await.unwrap();
+        assert!(matches!(
+            back.header,
+            Header::Message { ref topic, ref text }
+                if topic == "prompt" && text == "hello world"
+        ));
     }
 }

@@ -70,6 +70,7 @@ enum EmulationRequest {
     Reenable,
     Release(SocketAddr),
     ChangePort(u16),
+    SetGameMode(bool),
     Terminate,
 }
 
@@ -86,6 +87,8 @@ impl Emulation {
             emulation_proxy,
             request_rx,
             event_tx,
+            enter_gate: Default::default(),
+            game_mode: false,
         };
         let task = spawn_local(emulation_task.run());
         Self {
@@ -113,6 +116,12 @@ impl Emulation {
             .expect("channel closed")
     }
 
+    pub(crate) fn set_game_mode(&self, on: bool) {
+        self.request_tx
+            .send(EmulationRequest::SetGameMode(on))
+            .expect("channel closed");
+    }
+
     pub(crate) async fn event(&mut self) -> EmulationEvent {
         self.event_rx.recv().await.expect("channel closed")
     }
@@ -134,6 +143,58 @@ struct ListenTask {
     emulation_proxy: EmulationProxy,
     request_rx: Receiver<EmulationRequest>,
     event_tx: Sender<EmulationEvent>,
+    /// Peers whose `Enter` already made this PC release its capture. A source
+    /// repeats `Enter` on every input event until its `Ack` arrives; each
+    /// repeat must not nudge the pointer or release capture again.
+    enter_gate: EnterGate,
+    /// game mode refuses control from other PCs
+    game_mode: bool,
+}
+
+#[derive(Default)]
+struct EnterGate {
+    active: HashMap<SocketAddr, lan_mouse_ipc::Position>,
+}
+
+impl EnterGate {
+    /// Returns true for the first Enter from a peer, false for repeats while
+    /// that peer is still on this PC at the same edge.
+    fn enter(&mut self, addr: SocketAddr, pos: lan_mouse_ipc::Position) -> bool {
+        match self.active.get(&addr) {
+            Some(&current) if current == pos => false,
+            _ => {
+                self.active.insert(addr, pos);
+                true
+            }
+        }
+    }
+
+    fn leave(&mut self, addr: SocketAddr) {
+        self.active.remove(&addr);
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EnterDecision {
+    Enter,
+    Duplicate,
+    Locked,
+}
+
+fn decide_enter(
+    game_mode: bool,
+    gate: &mut EnterGate,
+    addr: SocketAddr,
+    pos: lan_mouse_ipc::Position,
+) -> EnterDecision {
+    if game_mode {
+        gate.leave(addr);
+        EnterDecision::Locked
+    } else if gate.enter(addr, pos) {
+        EnterDecision::Enter
+    } else {
+        EnterDecision::Duplicate
+    }
 }
 
 impl ListenTask {
@@ -150,33 +211,57 @@ impl ListenTask {
                         match event {
                             ProtoEvent::Enter(pos) => {
                                 if let Some(fingerprint) = self.listener.get_certificate_fingerprint(addr).await {
-                                    log::info!("releasing capture: {addr} entered this device");
-                                    // Record Entered *before* ReleaseNotify so the
-                                    // return-barrier grace period starts before
-                                    // ungrab can re-emit wl_pointer.enter.
-                                    self.event_tx.send(EmulationEvent::Entered{addr, pos: to_ipc_pos(pos), fingerprint}).expect("channel closed");
-                                    self.event_tx.send(EmulationEvent::ReleaseNotify).expect("channel closed");
-                                    self.listener.reply(addr, ProtoEvent::Ack(0)).await;
-                                    // Nudge the pointer inward off the 1px return
-                                    // barrier so a later jitter does not bounce
-                                    // the peer after the grace period.
-                                    let (dx, dy) = match pos {
-                                        Position::Bottom => (0.0, -32.0),
-                                        Position::Top => (0.0, 32.0),
-                                        Position::Left => (32.0, 0.0),
-                                        Position::Right => (-32.0, 0.0),
-                                    };
-                                    self.emulation_proxy.consume(
-                                        Event::Pointer(PointerEvent::Motion { time: 0, dx, dy }),
-                                        addr,
-                                    );
+                                    // The source repeats Enter on every input until
+                                    // it gets Ack. Only the first one may release
+                                    // capture and nudge the pointer; repeats only
+                                    // get another Ack. In game mode the peer gets
+                                    // an immediate Leave so control stays on its PC.
+                                    let ipc_pos = to_ipc_pos(pos);
+                                    match decide_enter(self.game_mode, &mut self.enter_gate, addr, ipc_pos) {
+                                        EnterDecision::Locked => {
+                                            log::info!("game mode: refusing control from {addr}");
+                                            self.emulation_proxy.remove(addr);
+                                            self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                                        }
+                                        EnterDecision::Enter => {
+                                            log::info!("releasing capture: {addr} entered this device");
+                                            // Record Entered *before* ReleaseNotify so the
+                                            // return-barrier grace period starts before
+                                            // ungrab can re-emit wl_pointer.enter.
+                                            self.event_tx.send(EmulationEvent::Entered{addr, pos: ipc_pos, fingerprint}).expect("channel closed");
+                                            self.event_tx.send(EmulationEvent::ReleaseNotify).expect("channel closed");
+                                            self.listener.reply(addr, ProtoEvent::Ack(0)).await;
+                                            // Nudge the pointer inward off the 1px return
+                                            // barrier so a later jitter does not bounce
+                                            // the peer after the grace period.
+                                            let (dx, dy) = match pos {
+                                                Position::Bottom => (0.0, -64.0),
+                                                Position::Top => (0.0, 64.0),
+                                                Position::Left => (64.0, 0.0),
+                                                Position::Right => (-64.0, 0.0),
+                                            };
+                                            self.emulation_proxy.consume(
+                                                Event::Pointer(PointerEvent::Motion { time: 0, dx, dy }),
+                                                addr,
+                                            );
+                                        }
+                                        EnterDecision::Duplicate => {
+                                            log::debug!("duplicate Enter from {addr}; re-acking");
+                                            self.listener.reply(addr, ProtoEvent::Ack(0)).await;
+                                        }
+                                    }
                                 }
                             }
                             ProtoEvent::Leave(_) => {
+                                self.enter_gate.leave(addr);
                                 self.emulation_proxy.remove(addr);
                                 self.listener.reply(addr, ProtoEvent::Ack(0)).await;
                             }
-                            ProtoEvent::Input(event) => self.emulation_proxy.consume(event, addr),
+                            ProtoEvent::Input(event) => {
+                                if !self.game_mode {
+                                    self.emulation_proxy.consume(event, addr)
+                                }
+                            }
                             ProtoEvent::Ping => self.listener.reply(addr, ProtoEvent::Pong(self.emulation_proxy.emulation_active.get())).await,
                             // Peer's version handshake reply (or proactive Hello
                             // from an older main build). We already sent our own
@@ -216,12 +301,26 @@ impl ListenTask {
                         let result = self.listener.port_changed().await;
                         self.event_tx.send(EmulationEvent::PortChanged(result)).expect("channel closed");
                     }
+                    EmulationRequest::SetGameMode(on) => {
+                        self.game_mode = on;
+                        if on {
+                            let active: Vec<SocketAddr> = self.enter_gate.active.keys().copied().collect();
+                            for addr in active {
+                                log::info!("game mode: releasing incoming control from {addr}");
+                                self.enter_gate.leave(addr);
+                                self.emulation_proxy.remove(addr);
+                                self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                                self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
+                            }
+                        }
+                    }
                     EmulationRequest::Terminate => break,
                 },
                 _ = interval.tick() => {
                     last_response.retain(|&addr,instant| {
                         if instant.elapsed() > Duration::from_secs(1) {
                             log::warn!("releasing keys: {addr} not responding!");
+                            self.enter_gate.leave(addr);
                             self.emulation_proxy.remove(addr);
                             self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
                             false
@@ -460,5 +559,54 @@ impl<T> Drop for DropGuard<T> {
         self.tx
             .send(self.on_drop.take().expect("item"))
             .expect("channel closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn game_mode_refuses_enter_and_clears_gate() {
+        use lan_mouse_ipc::Position as IpcPosition;
+        let addr: SocketAddr = "10.0.0.184:62479".parse().unwrap();
+        let mut gate = EnterGate::default();
+        assert_eq!(
+            decide_enter(true, &mut gate, addr, IpcPosition::Left),
+            EnterDecision::Locked
+        );
+        assert_eq!(
+            decide_enter(false, &mut gate, addr, IpcPosition::Left),
+            EnterDecision::Enter
+        );
+        assert!(gate.active.contains_key(&addr));
+        assert_eq!(
+            decide_enter(true, &mut gate, addr, IpcPosition::Left),
+            EnterDecision::Locked
+        );
+        assert!(!gate.active.contains_key(&addr));
+        assert_eq!(
+            decide_enter(false, &mut gate, addr, IpcPosition::Left),
+            EnterDecision::Enter
+        );
+        assert_eq!(
+            decide_enter(false, &mut gate, addr, IpcPosition::Left),
+            EnterDecision::Duplicate
+        );
+    }
+
+    #[test]
+    fn duplicate_enter_is_ignored_until_leave() {
+        use lan_mouse_ipc::Position as IpcPosition;
+        let addr: SocketAddr = "10.0.0.184:62479".parse().unwrap();
+        let mut gate = EnterGate::default();
+        assert!(gate.enter(addr, IpcPosition::Left));
+        assert!(!gate.enter(addr, IpcPosition::Left));
+        assert!(!gate.enter(addr, IpcPosition::Left));
+        assert!(gate.enter(addr, IpcPosition::Right));
+        gate.leave(addr);
+        assert!(gate.enter(addr, IpcPosition::Left));
+        let other: SocketAddr = "10.0.0.168:50000".parse().unwrap();
+        assert!(gate.enter(other, IpcPosition::Left));
     }
 }

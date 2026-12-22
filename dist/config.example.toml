@@ -1,0 +1,57 @@
+# Lan Mouse configuration (Linux side)
+# Copy to ~/.config/lan-mouse/config.toml on Linux,
+# or %LOCALAPPDATA%\lan-mouse\config.toml on Windows.
+
+# Listen port (UDP for input, TCP for clipboard and files).
+port = 4242
+
+# Share clipboard text, rich text and images with connected devices.
+clipboard = true
+
+# Everything except the clipboard is opt-in (default: false).
+# Hold F1 or run `lan-mouse extras on` to turn on extras for this session.
+# Copy files on one machine (Ctrl+C in file manager) and paste on the other.
+file_transfer = false
+
+# Window handoff and file drag to the other PC (default: false).
+handoff = false
+
+# Desk messages, notes and send/listen bus (default: false).
+messages = false
+
+# Phone page web server on LAN port 8787 (default: false).
+phone = false
+
+# Shut Lan Mouse off by itself after this many hours with no peer
+# (default: 2, 0 = never). Linux starts mouse sharing at login;
+# Windows starts only when you click Start Lan Mouse.
+idle_shutdown_hours = 2
+
+# Largest total copied file size sent automatically, in MiB.
+file_auto_limit_mb = 2048
+
+# Where received files are stored.
+# Linux:
+download_dir = "/home/bindles/Downloads/Lan Mouse"
+# Windows example:
+# download_dir = "C:\\Users\\YOURNAME\\Downloads\\Lan Mouse"
+
+# Hotkey to release the mouse from the remote screen and lock it back to local.
+# Press all keys together.
+release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt" ]
+
+# Authorized devices: "<peer certificate SHA-256 fingerprint>" = "description"
+[authorized_fingerprints]
+# Linux fingerprint (this machine, for the Windows config):
+#   e0:13:a1:f3:19:d3:2a:ea:89:ca:f7:b5:0e:96:19:e1:8c:65:c1:b2:4d:7b:a6:d4:2e:7a:30:c3:6c:42:1d:14
+# Add the Windows PC fingerprint here, for example:
+# "aa:bb:cc:..." = "Windows PC"
+
+# Remote screens. Add one block per other machine.
+# Position is where that machine sits relative to THIS screen.
+# Example: Windows is to the left of Linux:
+# [[clients]]
+# position = "left"
+# hostname = "WINDOWS-PC-NAME"
+# ips = ["192.168.1.50"]
+# activate_on_startup = true

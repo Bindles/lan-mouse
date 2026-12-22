@@ -195,6 +195,10 @@ impl LanMouseConnection {
         Err(LanMouseConnectionError::NotConnected)
     }
 
+    pub(crate) fn is_connected(&self, handle: ClientHandle) -> bool {
+        self.handle.is_connected(handle)
+    }
+
     pub(crate) async fn terminate(&mut self) {
         self.handle.context.stop.cancel();
         let workers = std::mem::take(&mut *self.handle.workers.borrow_mut());
@@ -207,6 +211,16 @@ impl LanMouseConnection {
 }
 
 impl ConnectionHandle {
+    pub(crate) fn is_connected(&self, handle: ClientHandle) -> bool {
+        self.context
+            .conns
+            .borrow()
+            .get(&handle)
+            .is_some_and(|active| {
+                !active.failed.is_cancelled() && matches!(active.settings.has_changed(), Ok(false))
+            })
+    }
+
     pub(crate) fn connect(&self, handle: ClientHandle) {
         let Some(settings) = self.context.clients.connection_changes(handle) else {
             return;

@@ -69,6 +69,8 @@ enum CaptureRequest {
     Reenable,
     /// set release bind
     SetReleaseBind(Vec<scancode::Linux>),
+    /// remove all edge captures while on, restore them while off
+    SetGameMode(bool),
 }
 
 impl Capture {
@@ -90,7 +92,9 @@ impl Capture {
             request_rx,
             release_bind: Rc::new(RefCell::new(release_bind)),
             released_at: None,
+            game_mode: false,
             state: Default::default(),
+            waiting_since: None,
             pending_input: Default::default(),
         };
         let task = spawn_local(capture_task.run());
@@ -147,6 +151,12 @@ impl Capture {
     pub(crate) fn set_release_bind(&mut self, bind: Vec<scancode::Linux>) {
         let _ = self.request_tx.send(CaptureRequest::SetReleaseBind(bind));
     }
+
+    pub(crate) fn set_game_mode(&self, on: bool) {
+        self.request_tx
+            .send(CaptureRequest::SetGameMode(on))
+            .expect("channel closed");
+    }
 }
 
 /// debounce a statement `$st`, i.e. the statement is executed only if the
@@ -175,8 +185,12 @@ struct CaptureTask {
     event_tx: Sender<ICaptureEvent>,
     release_bind: Rc<RefCell<Vec<scancode::Linux>>>,
     released_at: Option<Instant>,
+    /// game mode removes all edge barriers until it is turned off
+    game_mode: bool,
     request_rx: Receiver<CaptureRequest>,
     state: State,
+    /// when we started waiting for the peer to acknowledge `Enter`
+    waiting_since: Option<Instant>,
     /// input captured while waiting for the peer to acknowledge `Enter`,
     /// sent as soon as the `Ack` arrives
     pending_input: VecDeque<Event>,
@@ -185,7 +199,54 @@ struct CaptureTask {
 /// After control is handed over, the cursor rests on the edge it just
 /// crossed, so any jitter would hit the barrier and bounce control straight
 /// back. Barrier hits within this time after a release are ignored.
-const HANDOVER_GRACE: Duration = Duration::from_millis(300);
+const HANDOVER_GRACE: Duration = Duration::from_millis(600);
+
+/// How long an armed edge-drop tab keeps blocking pointer capture on its edge.
+/// The handoff watcher refreshes the `lan-mouse-drop` file every ~90 ms while
+/// the tab is open; a stale file (watcher stopped) must not block capture.
+const DROP_ARM_MAX_AGE: Duration = Duration::from_millis(1500);
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum CaptureBlock {
+    LeftHeld,
+    DropTab,
+}
+
+fn capture_block_for(
+    pos: Position,
+    drop_text: &str,
+    drop_age: Option<Duration>,
+    left_held: bool,
+) -> Option<CaptureBlock> {
+    if left_held {
+        return Some(CaptureBlock::LeftHeld);
+    }
+    if drop_age.is_some_and(|age| age <= DROP_ARM_MAX_AGE) && drop_text.trim() == pos.to_string() {
+        return Some(CaptureBlock::DropTab);
+    }
+    None
+}
+
+fn state_is_one(name: &str) -> bool {
+    std::fs::read_to_string(crate::runtime_state_path(name))
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false)
+}
+
+/// Why pointer capture must stay on this PC at `pos`, if it must: the left
+/// button is held (window/file drag) or the edge drop tab is open for this edge.
+/// The handoff watcher writes the edge name to `$XDG_RUNTIME_DIR/lan-mouse-drop`
+/// and removes it when the tab closes. The pointer crossing the edge during a
+/// drag must stay on this PC so the drop or window handoff can finish.
+fn capture_block_at(pos: Position) -> Option<CaptureBlock> {
+    let drop_path = crate::runtime_state_path("lan-mouse-drop");
+    let drop_text = std::fs::read_to_string(&drop_path).unwrap_or_default();
+    let drop_age = std::fs::metadata(&drop_path)
+        .ok()
+        .and_then(|m| m.modified().ok())
+        .and_then(|t| t.elapsed().ok());
+    capture_block_for(pos, &drop_text, drop_age, state_is_one("lan-mouse-left"))
+}
 
 /// upper bound for [`CaptureTask::pending_input`]: a few seconds of mouse
 /// motion at 1000 Hz would be far more than a sane round trip
@@ -206,20 +267,18 @@ impl CaptureTask {
             .any(|&(_, p, t)| p == pos && t == CaptureType::Default)
     }
 
-    fn get_pos(&self, handle: CaptureHandle) -> Position {
+    fn get_pos(&self, handle: CaptureHandle) -> Option<Position> {
         self.captures
             .iter()
             .find(|(h, ..)| *h == handle)
-            .expect("no such capture")
-            .1
+            .map(|(_, p, _)| *p)
     }
 
-    fn get_type(&self, handle: CaptureHandle) -> CaptureType {
+    fn get_type(&self, handle: CaptureHandle) -> Option<CaptureType> {
         self.captures
             .iter()
             .find(|(h, ..)| *h == handle)
-            .expect("no such capture")
-            .2
+            .map(|(_, _, t)| *t)
     }
 
     async fn run(mut self) {
@@ -237,6 +296,7 @@ impl CaptureTask {
                         CaptureRequest::SetReleaseBind(bind) => {
                             self.release_bind.borrow_mut().clone_from(&bind);
                         }
+                        CaptureRequest::SetGameMode(on) => self.game_mode = on,
                     },
                     _ = self.cancellation_token.cancelled() => break 'run,
                 }
@@ -274,6 +334,10 @@ impl CaptureTask {
     }
 
     async fn create_captures(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
+        if self.game_mode {
+            log::info!("game mode: no edge captures created");
+            return Ok(());
+        }
         let captures = self.captures.clone();
         for (handle, pos, _type) in captures {
             tokio::select! {
@@ -288,8 +352,25 @@ impl CaptureTask {
         &mut self,
         capture: &mut InputCapture,
     ) -> Result<(), InputCaptureError> {
+        let mut link_check = tokio::time::interval(Duration::from_millis(200));
+        link_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = link_check.tick() => {
+                    if let Some(handle) = self.active_client {
+                        if !self.conn.is_connected(handle) {
+                            log::warn!("releasing capture: peer link lost");
+                            self.release_capture(capture).await?;
+                        } else if self.state == State::WaitingForAck
+                            && self
+                                .waiting_since
+                                .is_some_and(|t| t.elapsed() > Duration::from_millis(3000))
+                        {
+                            log::warn!("releasing capture: peer did not acknowledge");
+                            self.release_capture(capture).await?;
+                        }
+                    }
+                }
                 event = capture.next() => match event {
                     Some(event) => self.handle_capture_event(capture, event?).await?,
                     None => return Ok(()),
@@ -309,6 +390,7 @@ impl CaptureTask {
                             if self.state == State::WaitingForAck {
                                 log::info!("client {handle} acknowledged the connection!");
                                 self.state = State::Sending;
+                                self.waiting_since = None;
                                 self.flush_pending_input(capture, handle).await?;
                             }
                         }
@@ -325,7 +407,9 @@ impl CaptureTask {
                     CaptureRequest::Release => self.release_capture(capture).await?,
                     CaptureRequest::Create(h, p, t) => {
                         self.add_capture(h, p, t);
-                        capture.create(h, p).await?;
+                        if !self.game_mode {
+                            capture.create(h, p).await?;
+                        }
                     }
                     CaptureRequest::Destroy(h) => {
                         // If the capture we're tearing down is the
@@ -339,14 +423,52 @@ impl CaptureTask {
                             self.release_capture(capture).await?;
                         }
                         self.remove_capture(h);
-                        capture.destroy(h).await?;
+                        if !self.game_mode {
+                            capture.destroy(h).await?;
+                        }
                     }
                     CaptureRequest::SetReleaseBind(bind) => {
                         self.release_bind.borrow_mut().clone_from(&bind);
                     }
+                    CaptureRequest::SetGameMode(on) => {
+                        self.apply_game_mode(capture, on).await?;
+                    }
                 },
                 _ = self.cancellation_token.cancelled() => break,
             }
+        }
+        Ok(())
+    }
+
+    /// Remove every edge barrier while game mode is on, and create them
+    /// again when it is turned off. `self.captures` always lists the wanted
+    /// barriers, so a backend restart sees the same set.
+    async fn apply_game_mode(
+        &mut self,
+        capture: &mut InputCapture,
+        on: bool,
+    ) -> Result<(), CaptureError> {
+        if self.game_mode == on {
+            return Ok(());
+        }
+        self.game_mode = on;
+        if on {
+            if self.active_client.is_some() {
+                log::info!("game mode on: releasing the active capture");
+                self.release_capture(capture).await?;
+            }
+            let handles: Vec<CaptureHandle> = self.captures.iter().map(|&(h, ..)| h).collect();
+            for h in &handles {
+                capture.destroy(*h).await?;
+            }
+            log::info!("game mode on: removed {} edge capture(s)", handles.len());
+        } else {
+            let captures = self.captures.clone();
+            for &(h, p, _) in &captures {
+                capture.create(h, p).await?;
+            }
+            self.released_at = Some(Instant::now());
+            log::info!("game mode off: restored {} edge capture(s)", captures.len());
         }
         Ok(())
     }
@@ -358,6 +480,19 @@ impl CaptureTask {
     ) -> Result<(), CaptureError> {
         let (handle, event) = event;
         log::trace!("({handle}): {event:?}");
+
+        if self.game_mode {
+            if event == CaptureEvent::Begin {
+                log::debug!("game mode: ignoring capture begin on {handle}");
+                let _ = capture.release().await;
+            }
+            return Ok(());
+        }
+
+        if event == CaptureEvent::Release {
+            log::warn!("releasing capture: backend rescue or input fallback");
+            return self.release_capture(capture).await;
+        }
 
         if capture.keys_pressed(&self.release_bind.borrow()) {
             log::info!("releasing capture: release-bind pressed");
@@ -379,11 +514,17 @@ impl CaptureTask {
                 .expect("channel closed");
         }
 
+        // a capture can be destroyed while an event from it is still queued
+        let Some(pos) = self.get_pos(handle) else {
+            log::debug!("ignoring event for unknown capture {handle}");
+            return Ok(());
+        };
+
         // enter only capture (for incoming connections)
-        if self.get_type(handle) == CaptureType::EnterOnly {
+        if self.get_type(handle) == Some(CaptureType::EnterOnly) {
             // if there is no active outgoing connection at the current capture,
             // we release the capture
-            if !self.is_default_capture_at(self.get_pos(handle)) {
+            if !self.is_default_capture_at(pos) {
                 log::info!("releasing capture: no active client at this position");
                 capture.release().await?;
             }
@@ -391,9 +532,39 @@ impl CaptureTask {
             return Ok(());
         }
 
+        // A drag (left button held) or the edge drop tab must stay on this PC.
+        // Do not forward the pointer across the edge mid-drag.
+        if let Some(block) = capture_block_at(pos) {
+            if event == CaptureEvent::Begin {
+                match block {
+                    CaptureBlock::LeftHeld => {
+                        log::info!("capture: left button held on {pos}, keeping pointer on this PC")
+                    }
+                    CaptureBlock::DropTab => {
+                        log::info!("capture: drop tab armed on {pos}, keeping pointer on this PC")
+                    }
+                }
+            }
+            self.released_at = Some(Instant::now());
+            self.pending_input.clear();
+            return capture.release().await;
+        }
+
+        // If the peer link is down, do not grab the pointer at the edge. It
+        // would be released again right away and can feel stuck at the edge.
+        if !self.conn.is_connected(handle) {
+            if event == CaptureEvent::Begin {
+                log::warn!("capture: peer not connected on {pos}, staying on this PC");
+            }
+            self.released_at = Some(Instant::now());
+            self.pending_input.clear();
+            return capture.release().await;
+        }
+
         // activated a new client
         if event == CaptureEvent::Begin && Some(handle) != self.active_client {
             self.state = State::WaitingForAck;
+            self.waiting_since = Some(Instant::now());
             self.pending_input.clear();
             self.active_client.replace(handle);
             self.event_tx
@@ -401,9 +572,10 @@ impl CaptureTask {
                 .expect("channel closed");
         }
 
-        let opposite_pos = to_proto_pos(self.get_pos(handle).opposite());
+        let opposite_pos = to_proto_pos(pos.opposite());
 
         let event = match event {
+            CaptureEvent::Release => return self.release_capture(capture).await,
             CaptureEvent::Begin => ProtoEvent::Enter(opposite_pos),
             CaptureEvent::Input(e) => match self.state {
                 // connection not acknowledged: repeat the `Enter` event and keep
@@ -456,6 +628,7 @@ impl CaptureTask {
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
         self.released_at = Some(Instant::now());
+        self.waiting_since = None;
 
         self.pending_input.clear();
         // If we have an active client, notify them we're leaving
@@ -558,5 +731,40 @@ impl<T> Drop for DropGuard<T> {
         self.tx
             .send(self.on_drop.take().expect("item"))
             .expect("channel closed");
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn capture_block_respects_left_button_and_fresh_drop_edge() {
+        let fresh = Some(Duration::from_millis(200));
+        assert_eq!(
+            capture_block_for(Position::Left, "", None, true),
+            Some(CaptureBlock::LeftHeld)
+        );
+        assert_eq!(
+            capture_block_for(Position::Left, "left\n", fresh, false),
+            Some(CaptureBlock::DropTab)
+        );
+        assert_eq!(
+            capture_block_for(Position::Left, "right\n", fresh, false),
+            None
+        );
+        assert_eq!(
+            capture_block_for(Position::Left, "left\n", None, false),
+            None
+        );
+        assert_eq!(
+            capture_block_for(
+                Position::Left,
+                "left\n",
+                Some(DROP_ARM_MAX_AGE + Duration::from_millis(1)),
+                false
+            ),
+            None
+        );
     }
 }

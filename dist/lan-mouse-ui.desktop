@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Lan Mouse Settings
+Comment=Mouse, keyboard, clipboard and file sharing over the LAN
+Exec=/home/bindles/.local/bin/lan-mouse-ui
+Icon=input-mouse
+Terminal=false
+Categories=Utility;Network;
+StartupNotify=true

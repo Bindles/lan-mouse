@@ -1,0 +1,15 @@
+[package]
+name = "lan-mouse-center"
+description = "Lightweight device, network and system info for the Lan Mouse control center"
+version = "0.1.0"
+edition = "2021"
+license = "GPL-3.0-or-later"
+
+[dependencies]
+serde = { version = "1.0", features = ["derive"] }
+
+[dev-dependencies]
+serde_json = "1.0.107"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2.148"
