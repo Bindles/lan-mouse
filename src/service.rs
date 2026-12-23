@@ -523,6 +523,11 @@ impl Service {
             }
             ICaptureEvent::ClientEntered(handle) => {
                 log::info!("entering client {handle} ...");
+                if let Some(ips) = self.client_manager.get_ips(handle) {
+                    for ip in ips {
+                        self.emulation.note_outgoing_enter(ip);
+                    }
+                }
                 write_capture_state(true);
                 self.spawn_hook_command(handle, HookKind::Enter);
             }
