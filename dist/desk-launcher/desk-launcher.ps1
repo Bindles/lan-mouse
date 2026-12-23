@@ -98,8 +98,11 @@ function Open-App([string]$Id) {
   if (-not (Test-Path -LiteralPath $LanMouseExe -PathType Leaf)) {
     Write-Output 'lan-mouse is not installed; run: desk-launcher.ps1 update lan-mouse'; return 1
   }
-  & $LanMouseExe handoff ensure | Out-Null
-  Write-Output 'Lan Mouse services are starting.'
+  # Basic start only: mouse, keyboard and clipboard. Window handoff and
+  # Transfer mode stay off until they are turned on in Options or with
+  # `lan-mouse extras on --confirm`.
+  & $LanMouseExe start | Out-Null
+  Write-Output 'Lan Mouse started: mouse, keyboard and clipboard sharing.'
   return 0
 }
 
@@ -114,12 +117,13 @@ function Update-LanMouse {
     Write-Output "lan-mouse: already latest ($(Short-Sha $latestSha))"
     return 0
   }
-  # Stop services, copy both exes, run handoff ensure.
+  # Stop old daemons (including any old handoff watcher), copy both exes, then
+  # run basic start so window handoff stays off.
   Get-Process lan-mouse, lan-mouse-handoff -ErrorAction SilentlyContinue | Stop-Process -Force
   New-Item -ItemType Directory -Force -Path $LanMouseDir | Out-Null
   Copy-Item -LiteralPath $latestFile -Destination $LanMouseExe -Force
   Copy-Item -LiteralPath $latestFile -Destination $LanMouseHandoffExe -Force
-  & $LanMouseExe handoff ensure | Out-Null
+  & $LanMouseExe start | Out-Null
   Write-Output "lan-mouse: updated to $(Short-Sha $latestSha)"
   return 0
 }

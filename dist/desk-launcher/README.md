@@ -24,7 +24,7 @@ Windows draft: `desk-launcher.ps1` and `desk-launcher.cmd` (same commands).
 - **Windows:** the newest `lan-mouse-windows-x86_64.exe` in the Lan Mouse
   download folder (`Downloads\Lan Mouse`, where the file share drops files)
   or `Work\lan-mouse\dist`. `update` copies it over `C:\Apps\Lan Mouse`,
-  runs `handoff ensure` and starts the services.
+  runs basic `start` (mouse, keyboard and clipboard only; window handoff and Transfer mode stay off).
 - BuffDeck and ProjMap are Linux only today. On Windows they show state
   `unsupported`.
 

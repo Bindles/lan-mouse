@@ -71,6 +71,28 @@ for f in lan-mouse-windows-x86_64.exe install-windows.ps1 install-windows.cmd; d
   if printf '%s\n' "$listing" | grep -qx "$f"; then ok "zip has $f"; else bad "zip missing $f"; fi
 done
 
+launcher="$repo/dist/desk-launcher/desk-launcher.ps1"
+if [ -f "$launcher" ]; then ok "file desk-launcher.ps1"; else bad "missing $launcher"; fi
+if grep -q "handoff ensure" "$launcher"; then
+  bad "desk launcher must not call handoff ensure"
+else
+  ok "desk launcher keeps handoff off (no handoff ensure)"
+fi
+if grep -qF '& $LanMouseExe start' "$launcher"; then
+  ok "desk launcher uses basic start"
+else
+  bad "desk launcher does not use basic start"
+fi
+if command -v pwsh >/dev/null 2>&1; then
+  if pwsh -NoLogo -NoProfile -NonInteractive -Command "\$t=\$null;\$e=\$null;[void][System.Management.Automation.Language.Parser]::ParseFile('$launcher',[ref]\$t,[ref]\$e);if(\$e.Count -gt 0){\$e|ForEach-Object{Write-Host \$_};exit 1}" >/dev/null 2>&1; then
+    ok "desk launcher PowerShell syntax parses"
+  else
+    bad "desk launcher PowerShell syntax error"
+  fi
+else
+  echo "SKIP  pwsh not found; desk launcher PowerShell syntax check skipped"
+fi
+
 if [ "$fail" -eq 0 ]; then
   echo "All Windows installer checks passed."
 else
