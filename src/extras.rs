@@ -1,11 +1,12 @@
 //! Session "extras" switch, also called Transfer mode.
 //!
-//! Clipboard sync, file drag/drop, drag process/window handoff, desk messages
-//! and the phone page are all off by default. They turn on only for the current
-//! session after explicit confirmation in the Options panel (tap F1) or with
-//! `lan-mouse extras on --confirm`. A single click, key press, edge touch or
-//! plain `extras on` cannot turn them on. Old `config.toml` values are ignored.
-//! The flag lives in `$XDG_RUNTIME_DIR` and disappears on logout or reboot.
+//! Clipboard sync is always on in basic mode and needs no confirmation. File
+//! drag/drop, drag process/window handoff, desk messages and the phone page are
+//! all off by default. They turn on only for the current session after explicit
+//! confirmation in the Options panel (tap F1) or with `lan-mouse extras on
+//! --confirm`. A single click, key press, edge touch or plain `extras on`
+//! cannot turn them on. Old `config.toml` values are ignored. The flag lives in
+//! `$XDG_RUNTIME_DIR` and disappears on logout or reboot.
 
 use std::fs;
 use std::path::PathBuf;
@@ -138,9 +139,9 @@ pub fn handoff_allowed(_config: &crate::config::Config) -> bool {
 
 pub fn extras_message(on: bool) -> &'static str {
     if on {
-        "Window handoff: ON. Transfer mode is ON: clipboard, files, messages and the phone page are allowed for this session."
+        "Window handoff: ON. Transfer mode is ON: files, messages and the phone page are allowed for this session. Clipboard sync is always on."
     } else {
-        "Window handoff: OFF. Only mouse and keyboard sharing work."
+        "Window handoff: OFF. Transfer mode is OFF: files, messages, phone page and handoff are off. Mouse, keyboard and clipboard sharing run."
     }
 }
 

@@ -2,9 +2,10 @@
 //!
 //! The panel switches **Game mode** (lock the mouse and keyboard to this PC
 //! until turned off) and **Transfer mode** (the session extras switch: file
-//! drag, clipboard sync, drag process/window handoff, desk messages and the phone page). It
-//! also edits the drag process settings (JPEG quality, frames per second) and
-//! links to Advanced settings, the key sheet and Command Center.
+//! drag, drag process/window handoff, desk messages and the phone page).
+//! Clipboard sync is always on and is not part of Transfer mode. The panel also
+//! edits the drag process settings (JPEG quality, frames per second) and links
+//! to Advanced settings, the key sheet and Command Center.
 //!
 //! Turning Transfer mode and window handoff ON always asks for explicit
 //! confirmation. No single click or key press enables it. Linux opens a GTK
@@ -303,7 +304,7 @@ fn windows_options_text(state: &OptionsState) -> String {
         "turn ON (asks to confirm)"
     };
     format!(
-        "Mouse sharing: on\r\nGame mode: {}\r\nWindow handoff: {}\r\nTransfer mode: {}\r\n\r\nYes: {game_action} Game mode\r\nNo: {transfer_action} Window handoff and Transfer mode\r\nCancel: close",
+        "Clipboard: on (always on)\r\nMouse sharing: on\r\nGame mode: {}\r\nWindow handoff: {}\r\nTransfer mode: {}\r\n\r\nYes: {game_action} Game mode\r\nNo: {transfer_action} Window handoff and Transfer mode\r\nCancel: close",
         if state.game_mode { "ON" } else { "OFF" },
         if state.transfer_mode { "ON" } else { "OFF" },
         if state.transfer_mode { "ON" } else { "OFF" },
@@ -321,7 +322,7 @@ fn confirm_window_handoff() -> Result<bool, String> {
         MessageBoxW(
             None,
             &HSTRING::from(
-                "Turn on window handoff and Transfer mode?\r\n\r\nThis lets Lan Mouse draw capture borders and hide windows, sync the clipboard, share files, send messages and open the phone page for this session.\r\n\r\nChoose Yes only if you want this now.",
+                "Turn on window handoff and Transfer mode?\r\n\r\nThis lets Lan Mouse share open windows and draw capture borders, share files, send messages and open the phone page for this session. Clipboard sync is already on.\r\n\r\nChoose Yes only if you want this now.",
             ),
             &HSTRING::from("Lan Mouse - Turn on window handoff"),
             MB_YESNO | MB_ICONWARNING | MB_DEFBUTTON2,
@@ -458,7 +459,7 @@ fn confirm_window_handoff(parent: &gtk::ApplicationWindow) {
         "Turn on window handoff and Transfer mode?",
     );
     dialog.set_secondary_text(Some(
-        "This lets Lan Mouse draw capture borders and hide windows, sync the clipboard, share files, send messages and open the phone page for this session. Choose Turn on window handoff only if you want this now.",
+        "This lets Lan Mouse share open windows and draw capture borders, share files, send messages and open the phone page for this session. Clipboard sync is already on. Choose Turn on window handoff only if you want this now.",
     ));
     dialog.add_button("Cancel", gtk::ResponseType::Cancel);
     dialog.add_button("Turn on window handoff", gtk::ResponseType::Accept);
@@ -647,11 +648,11 @@ fn show_window() -> Result<(), String> {
         let transfer_head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let transfer_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         transfer_text.set_hexpand(true);
-        let transfer_title = gtk::Label::new(Some("Transfer mode: clipboard, files, handoff and phone"));
+        let transfer_title = gtk::Label::new(Some("Transfer mode: files, handoff and phone"));
         transfer_title.add_css_class("opt-card-title");
         transfer_title.set_xalign(0.0);
         let transfer_desc = gtk::Label::new(Some(
-            "Turn on to allow clipboard sync, file drag, window handoff, desk messages and the phone page for this session. Off by default.",
+            "Clipboard sync is always on. Turn on to allow file drag, window handoff, desk messages and the phone page for this session. Off by default.",
         ));
         transfer_desc.add_css_class("opt-desc");
         transfer_desc.set_xalign(0.0);
@@ -956,7 +957,7 @@ fn show_window() -> Result<(), String> {
                     return gtk::glib::ControlFlow::Continue;
                 };
                 status_label.set_text(&format!(
-                    "Mouse sharing: {}   |   Game mode: {}   |   Window handoff: {}   |   Transfer mode: {}",
+                    "Clipboard: on   |   Mouse sharing: {}   |   Game mode: {}   |   Window handoff: {}   |   Transfer mode: {}",
                     if state.mouse_active { "on" } else { "off" },
                     if state.game_mode { "ON" } else { "OFF" },
                     if state.transfer_mode { "ON" } else { "OFF" },
@@ -996,9 +997,9 @@ fn show_window() -> Result<(), String> {
                     "Off. Turn on to lock the mouse and keyboard to this PC."
                 });
                 transfer_state.set_text(if state.transfer_mode {
-                    "Window handoff: ON. Clipboard sync, file drag, messages and the phone page are ON for this session. Run lan-mouse start to turn everything off."
+                    "Window handoff: ON. File drag, messages and the phone page are ON for this session. Clipboard sync is always on. Run lan-mouse start to turn extras off."
                 } else {
-                    "Window handoff: OFF. Clipboard sync, files, messages and the phone page stay off. Turning on asks for confirmation."
+                    "Window handoff: OFF. File drag, messages, the phone page and handoff stay off. Clipboard sync is always on. Turning extras on asks for confirmation."
                 });
                 drag_status.set_text(&drag_status_text(&state));
                 drag_detail.set_text(&drag_detail_text(&state));

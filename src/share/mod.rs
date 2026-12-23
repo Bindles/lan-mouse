@@ -56,7 +56,7 @@ impl ShareConfig {
         let extras_on = crate::extras::is_on();
         Self {
             port: config.port(),
-            clipboard: extras_on,
+            clipboard: config.clipboard_enabled(),
             files: extras_on,
             messages: extras_on,
             file_auto_limit: config.file_auto_limit(),
@@ -280,7 +280,7 @@ impl Share {
         log::debug!("local clipboard changed: {}", data.describe());
         match data {
             ClipData::Parts(parts) => {
-                if !crate::extras::allowed(self.config.clipboard) {
+                if !self.config.clipboard {
                     return;
                 }
                 let size: u64 = parts.iter().map(|(_, d)| d.len() as u64).sum();
@@ -681,7 +681,7 @@ impl Share {
                 }
             }
             Header::Clip { parts } => {
-                if !crate::extras::allowed(self.config.clipboard) {
+                if !self.config.clipboard {
                     return;
                 }
                 let Some(parts) = split_parts(&parts, frame.body) else {

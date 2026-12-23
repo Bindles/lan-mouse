@@ -3,6 +3,7 @@ use crate::center::CenterArgs;
 use crate::emulation_test::TestEmulationArgs;
 use crate::extras::ExtrasArgs;
 use crate::game::GameArgs;
+use crate::helper::HelperArgs;
 use crate::hotkey::HotkeyArgs;
 use crate::keys::KeysArgs;
 use crate::options::OptionsArgs;
@@ -80,8 +81,8 @@ struct ConfigToml {
     cert_path: Option<PathBuf>,
     clients: Option<Vec<TomlClient>>,
     authorized_fingerprints: Option<HashMap<String, String>>,
-    /// share the clipboard with connected devices (default: false; off even
-    /// when true in an old config unless Transfer mode is on)
+    /// old clipboard switch; clipboard sync is always on in basic mode and
+    /// this value is ignored
     clipboard: Option<bool>,
     /// send files copied to the clipboard to connected devices
     /// (default: false; set true or turn on Transfer mode in Options)
@@ -95,8 +96,11 @@ struct ConfigToml {
     /// phone page web server on LAN port 8787
     /// (default: false; set true or turn on Transfer mode in Options)
     phone: Option<bool>,
-    /// shut Lan Mouse off after this many hours with no peer (default: 0,
-    /// 0 = never)
+    /// shut Lan Mouse off after this many minutes with no peer (default: 5,
+    /// 0 = never); wins over idle_shutdown_hours when set
+    idle_shutdown_minutes: Option<u64>,
+    /// older name for the same limit, in hours; used when
+    /// idle_shutdown_minutes is not set (0 = never)
     idle_shutdown_hours: Option<u64>,
     /// largest total size, in MiB, of copied files that are sent automatically
     file_auto_limit_mb: Option<u64>,
@@ -177,6 +181,10 @@ pub enum Command {
     Daemon,
     /// start basic mouse and keyboard sharing (clears Transfer mode and stops window handoff)
     Start,
+    /// start the mouse service when the other PC answers ping (Linux wake timer)
+    #[cfg(target_os = "linux")]
+    #[command(hide = true)]
+    Wake,
     /// share an authorized window with the other PC
     Handoff(crate::handoff::HandoffArgs),
     /// show where Lan Mouse is installed and how the PCs are mapped
@@ -206,6 +214,8 @@ pub enum Command {
     Center(CenterArgs),
     /// show the phone page link (send prompts to the default agent from a phone)
     Phone(PhoneArgs),
+    /// helper agent for Command Center power, Wake-on-LAN and Buffy tasks
+    Helper(HelperArgs),
     /// install Lan Mouse on a PC and pair both PCs in one step
     InstallOn(InstallArgs),
     /// update Lan Mouse on a PC to this build in one step
@@ -526,6 +536,19 @@ pub enum ConfigError {
 const DEFAULT_RELEASE_KEYS: [scancode::Linux; 5] =
     [KeyLeftCtrl, KeyLeftShift, KeyLeftMeta, KeyLeftAlt, KeyEsc];
 
+/// Minutes with no peer before Lan Mouse stops (default: 5; 0 = never).
+const DEFAULT_IDLE_SHUTDOWN_MINUTES: u64 = 5;
+
+/// Minutes without a peer before shutting down. `idle_shutdown_minutes` wins;
+/// the older `idle_shutdown_hours` setting still works when minutes is absent.
+fn idle_shutdown_minutes_value(minutes: Option<u64>, hours: Option<u64>) -> u64 {
+    match (minutes, hours) {
+        (Some(minutes), _) => minutes,
+        (None, Some(hours)) => hours.saturating_mul(60),
+        (None, None) => DEFAULT_IDLE_SHUTDOWN_MINUTES,
+    }
+}
+
 impl Config {
     pub fn new() -> Result<Self, ConfigError> {
         let args = Args::parse();
@@ -675,9 +698,11 @@ impl Config {
             .collect()
     }
 
-    /// share the clipboard with connected devices (default: off)
+    /// share the clipboard with connected devices (always on in basic mode;
+    /// old config values such as `clipboard = false` are ignored)
     pub fn clipboard_enabled(&self) -> bool {
-        enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.clipboard))
+        let _ = self.config_toml.as_ref().and_then(|c| c.clipboard);
+        true
     }
 
     /// send files copied to the clipboard to connected devices (default: off)
@@ -700,19 +725,20 @@ impl Config {
         enabled_by_default_opt(self.config_toml.as_ref().and_then(|c| c.phone))
     }
 
-    /// hours with no peer before Lan Mouse shuts itself off (default: 0,
-    /// 0 = never)
-    pub fn idle_shutdown_hours(&self) -> u64 {
-        self.config_toml
-            .as_ref()
-            .and_then(|c| c.idle_shutdown_hours)
-            .unwrap_or(0)
+    /// minutes with no peer before Lan Mouse shuts itself off (default: 5,
+    /// 0 = never); `idle_shutdown_minutes` wins over `idle_shutdown_hours`
+    pub fn idle_shutdown_minutes(&self) -> u64 {
+        let toml = self.config_toml.as_ref();
+        idle_shutdown_minutes_value(
+            toml.and_then(|c| c.idle_shutdown_minutes),
+            toml.and_then(|c| c.idle_shutdown_hours),
+        )
     }
 
     /// how long without a peer before shutting down; `None` disables it
     pub fn idle_shutdown_duration(&self) -> Option<std::time::Duration> {
-        let hours = self.idle_shutdown_hours();
-        (hours > 0).then(|| std::time::Duration::from_secs(hours.saturating_mul(3600)))
+        let minutes = self.idle_shutdown_minutes();
+        (minutes > 0).then(|| std::time::Duration::from_secs(minutes.saturating_mul(60)))
     }
 
     /// largest total size, in bytes, of copied files sent automatically
@@ -837,12 +863,20 @@ mod tests {
         assert_eq!(defaults.messages, None);
         assert_eq!(defaults.phone, None);
         assert_eq!(defaults.clipboard, None);
-        assert!(!enabled_by_default_opt(defaults.clipboard));
         assert!(!enabled_by_default_opt(defaults.file_transfer));
         assert!(!enabled_by_default_opt(defaults.handoff));
         assert!(!enabled_by_default_opt(defaults.messages));
         assert!(!enabled_by_default_opt(defaults.phone));
         assert!(enabled_by_default_opt(Some(true)));
+    }
+
+    #[test]
+    fn idle_shutdown_defaults_to_five_minutes_and_reads_old_hours() {
+        assert_eq!(idle_shutdown_minutes_value(None, None), 5);
+        assert_eq!(idle_shutdown_minutes_value(Some(0), None), 0);
+        assert_eq!(idle_shutdown_minutes_value(Some(12), Some(2)), 12);
+        assert_eq!(idle_shutdown_minutes_value(None, Some(2)), 120);
+        assert_eq!(idle_shutdown_minutes_value(None, Some(0)), 0);
     }
 
     fn client(host: &str) -> TomlClient {

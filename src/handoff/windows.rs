@@ -64,17 +64,15 @@ use windows::{
             WindowsAndMessaging::{
                 BringWindowToTop, CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
                 GetClientRect, GetCursorPos, GetForegroundWindow, GetMessageW, GetSystemMetrics,
-                GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, HWND_NOTOPMOST,
-                HWND_TOPMOST, LWA_ALPHA, LoadCursorW, MSG, PostMessageW, PostQuitMessage,
-                RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN, SM_CYVIRTUALSCREEN,
-                SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SWP_NOACTIVATE, SWP_NOMOVE,
-                SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetLayeredWindowAttributes,
-                SetWindowLongPtrW, SetWindowPos, SetWindowTextW, ShowWindow, TranslateMessage,
-                WINDOW_EX_STYLE, WM_APP, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP,
-                WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
-                WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN,
-                WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WNDCLASSEXW, WS_EX_LAYERED,
-                WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+                GetWindowRect, GetWindowThreadProcessId, LoadCursorW, MSG, PostMessageW,
+                PostQuitMessage, RegisterClassExW, SM_CXSCREEN, SM_CXVIRTUALSCREEN, SM_CYSCREEN,
+                SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN, SM_YVIRTUALSCREEN, SW_SHOW, SWP_NOACTIVATE,
+                SWP_NOMOVE, SWP_NOSIZE, SWP_SHOWWINDOW, SetForegroundWindow, SetWindowPos,
+                SetWindowTextW, ShowWindow, TranslateMessage, WINDOW_EX_STYLE, WM_APP, WM_CLOSE,
+                WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN,
+                WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE,
+                WM_MOUSEWHEEL, WM_PAINT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP,
+                WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
             },
         },
     },
@@ -441,84 +439,6 @@ fn frame_rect(hwnd: HWND) -> RECT {
     rect
 }
 
-struct WinHandoff {
-    hwnd: HWND,
-    orig_ex: isize,
-    restored: bool,
-}
-
-impl WinHandoff {
-    fn hide(hwnd: HWND) -> Self {
-        let orig_ex = unsafe {
-            GetWindowLongPtrW(hwnd, windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE)
-        };
-        unsafe {
-            let layered = orig_ex | WS_EX_LAYERED.0 as isize;
-            SetWindowLongPtrW(
-                hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
-                layered,
-            );
-            // Alpha 1 is visually invisible, but unlike alpha 0 it still receives
-            // mouse input and keeps DWM updating the WGC capture surface.
-            let _ = SetLayeredWindowAttributes(hwnd, COLORREF(0), 1, LWA_ALPHA);
-            let _ = SetWindowPos(
-                hwnd,
-                Some(HWND_TOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOACTIVATE
-                    | SWP_SHOWWINDOW
-                    | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
-            );
-            force_foreground(hwnd);
-        }
-        Self {
-            hwnd,
-            orig_ex,
-            restored: false,
-        }
-    }
-
-    fn restore(&mut self) {
-        if self.restored {
-            return;
-        }
-        self.restored = true;
-        unsafe {
-            let _ = SetLayeredWindowAttributes(self.hwnd, COLORREF(0), 255, LWA_ALPHA);
-            let _ = SetWindowLongPtrW(
-                self.hwnd,
-                windows::Win32::UI::WindowsAndMessaging::GWL_EXSTYLE,
-                self.orig_ex,
-            );
-            let _ = SetWindowPos(
-                self.hwnd,
-                Some(HWND_NOTOPMOST),
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE
-                    | SWP_NOSIZE
-                    | SWP_NOACTIVATE
-                    | SWP_SHOWWINDOW
-                    | windows::Win32::UI::WindowsAndMessaging::SWP_FRAMECHANGED,
-            );
-        }
-    }
-}
-
-impl Drop for WinHandoff {
-    fn drop(&mut self) {
-        self.restore();
-    }
-}
-
 struct SendLock {
     path: PathBuf,
 }
@@ -686,9 +606,8 @@ pub fn send_window(
     let width = (rect.right - rect.left).max(1) as u32;
     let height = (rect.bottom - rect.top).max(1) as u32;
 
-    // Stay visible until a real viewer finishes the handshake. No window is
-    // hidden just because an offer was sent.
-    let mut handoff: Option<WinHandoff> = None;
+    // The source window always stays visible on this PC, even while a viewer
+    // mirrors it. A crash or forced kill can then never leave it invisible.
 
     // Prefer the fixed handoff port so one firewall rule covers both directions.
     let listener = StdTcpListener::bind(("0.0.0.0", cfg.offer_port))
@@ -769,9 +688,6 @@ pub fn send_window(
                     let tls = tls::accept(tcp, &auth.cert_path, &auth.authorized).await?;
                     let (mut reader, mut writer) = tokio::io::split(tls);
                     proto::server_magic(&mut reader, &mut writer).await?;
-                    if handoff.is_none() {
-                        handoff = Some(WinHandoff::hide(hwnd));
-                    }
                     let hello = Hello {
                         name: local_name(),
                         title: title.clone(),
@@ -859,9 +775,6 @@ pub fn send_window(
     })();
 
     let _ = capture.stop();
-    if let Some(handoff) = handoff.as_mut() {
-        handoff.restore();
-    }
     lan_mouse_ipc::publish_event(lan_mouse_ipc::StreamEvent::Handoff {
         state: if result.is_ok() { "ended" } else { "failed" }.into(),
         peer,
@@ -2064,7 +1977,9 @@ pub fn update(config: &crate::config::Config, from: Option<&Path>) -> Result<(),
         return Err("new exe copied, but mouse daemon did not start".into());
     }
     println!("installed new Lan Mouse build in {}", dest_dir.display());
-    println!("Mouse and keyboard sharing started. Window handoff and Transfer mode are off.");
+    println!(
+        "Mouse, keyboard and clipboard sharing started. Window handoff and Transfer mode are off."
+    );
     log::info!(
         "installed new Lan Mouse build in {} (basic start, handoff off)",
         dest_dir.display()
@@ -2077,7 +1992,7 @@ pub fn watch(
     config_path: &std::path::Path,
     targets: Vec<HandoffTarget>,
     mouse_port: u16,
-    idle_hours: u64,
+    idle_minutes: u64,
 ) -> Result<(), String> {
     let summary: Vec<String> = targets
         .iter()
@@ -2095,7 +2010,8 @@ pub fn watch(
     let mut last_keep = Instant::now();
     let mut last_peer_seen = Instant::now();
     let mut last_idle_check = Instant::now();
-    let idle_limit = (idle_hours > 0).then(|| Duration::from_secs(idle_hours.saturating_mul(3600)));
+    let idle_limit =
+        (idle_minutes > 0).then(|| Duration::from_secs(idle_minutes.saturating_mul(60)));
     loop {
         thread::sleep(Duration::from_millis(250));
         if last_keep.elapsed() >= Duration::from_secs(5) {
@@ -2107,7 +2023,7 @@ pub fn watch(
             if super::peer_contact(&targets, cfg.offer_port, mouse_port) {
                 last_peer_seen = Instant::now();
             } else if idle_limit.is_some_and(|limit| last_peer_seen.elapsed() >= limit) {
-                log::warn!("no peer detected for {idle_hours} hour(s); shutting Lan Mouse off");
+                log::warn!("no peer detected for {idle_minutes} minute(s); shutting Lan Mouse off");
                 crate::extras::clear();
                 kill_processes_named(&["lan-mouse.exe", "lan-mouse-windows-x86_64.exe"]);
                 return Ok(());

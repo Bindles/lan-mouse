@@ -14,6 +14,7 @@ pub mod emulation_test;
 pub mod extras;
 pub mod game;
 pub mod handoff;
+pub mod helper;
 pub mod hotkey;
 pub mod install;
 pub mod keys;
@@ -24,6 +25,8 @@ pub mod service;
 mod share;
 pub mod start;
 pub mod status;
+#[cfg(target_os = "linux")]
+pub mod wake;
 #[cfg(windows)]
 pub mod windows;
 #[cfg(windows)]

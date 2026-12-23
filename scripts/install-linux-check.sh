@@ -69,11 +69,37 @@ if [ -f "$home/.config/systemd/user/lan-mouse.service" ] && [ -f "$home/.config/
 else
   bad "systemd units missing"
 fi
+if [ -f "$home/.config/systemd/user/lan-mouse-wake.service" ] && [ -f "$home/.config/systemd/user/lan-mouse-wake.timer" ]; then
+  ok "wake timer units written"
+else
+  bad "wake timer units missing"
+fi
+if [ -f "$home/.config/systemd/user/lan-mouse-helper.service" ] && grep -q 'helper serve' "$home/.config/systemd/user/lan-mouse-helper.service"; then
+  ok "helper unit template written"
+else
+  bad "helper unit template missing"
+fi
+if [ -e "$home/.config/systemd/user/graphical-session.target.wants/lan-mouse-helper.service" ]; then
+  bad "helper unit must not start at login"
+else
+  ok "helper unit is not enabled at login"
+fi
 link="$home/.config/systemd/user/graphical-session.target.wants/lan-mouse.service"
 if [ -L "$link" ] && [ "$(readlink "$link")" = "$home/.config/systemd/user/lan-mouse.service" ]; then
   ok "login start symlink points to the mouse unit"
 else
   bad "login start symlink missing or wrong"
+fi
+wake_link="$home/.config/systemd/user/graphical-session.target.wants/lan-mouse-wake.timer"
+if [ -L "$wake_link" ] && [ "$(readlink "$wake_link")" = "$home/.config/systemd/user/lan-mouse-wake.timer" ]; then
+  ok "login wake symlink points to the wake timer"
+else
+  bad "login wake symlink missing or wrong"
+fi
+if grep -qx 'OnUnitActiveSec=30s' "$home/.config/systemd/user/lan-mouse-wake.timer" && grep -qx 'Unit=lan-mouse-wake.service' "$home/.config/systemd/user/lan-mouse-wake.timer"; then
+  ok "wake timer runs every 30 seconds"
+else
+  bad "wake timer schedule wrong"
 fi
 if [ -e "$home/.config/systemd/user/graphical-session.target.wants/lan-mouse-handoff.service" ]; then
   bad "handoff unit must not start at login"
@@ -108,6 +134,11 @@ if [ -s "$home/systemctl-calls" ]; then
   ok "installer calls systemctl --user"
 else
   bad "systemctl was not called"
+fi
+if grep -qx -- '--user start lan-mouse-wake.timer' "$home/systemctl-calls" 2>/dev/null; then
+  ok "installer starts the wake timer"
+else
+  bad "wake timer was not started"
 fi
 if [ -e "$home/sudo-calls" ]; then
   bad "existing firewall rules must not call sudo"

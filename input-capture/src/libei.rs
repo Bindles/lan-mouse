@@ -16,7 +16,7 @@ use reis::{
     tokio::EiConvertEventStream,
 };
 use std::{
-    cell::Cell,
+    cell::{Cell, RefCell},
     collections::HashMap,
     env, io,
     num::NonZeroU32,
@@ -25,6 +25,7 @@ use std::{
     rc::Rc,
     sync::{Arc, LazyLock},
     task::{Context, Poll},
+    time::{Duration, Instant},
 };
 use tokio::{
     sync::{
@@ -82,7 +83,11 @@ pub struct LibeiInputCapture {
     capture_task: JoinHandle<Result<(), CaptureError>>,
     event_rx: Receiver<(Position, CaptureEvent)>,
     notify_capture: Sender<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    /// Cancelled when the transfer capture layer releases the active
+    /// activation. The portal activation is released only when the token for
+    /// that exact activation is cancelled, so a late release can never be
+    /// lost while the session is between activations.
+    release_slot: Rc<RefCell<Option<CancellationToken>>>,
     cancellation_token: CancellationToken,
     terminated: bool,
 }
@@ -238,14 +243,14 @@ impl LibeiInputCapture {
 
         let (event_tx, event_rx) = mpsc::channel(1);
         let (notify_capture, notify_rx) = mpsc::channel(1);
-        let notify_release = Arc::new(Notify::new());
+        let release_slot = Rc::new(RefCell::new(None));
 
         let cancellation_token = CancellationToken::new();
 
         let capture = do_capture(
             input_capture_ptr,
             notify_rx,
-            notify_release.clone(),
+            release_slot.clone(),
             first_session,
             event_tx,
             cancellation_token.clone(),
@@ -257,7 +262,7 @@ impl LibeiInputCapture {
             event_rx,
             capture_task,
             notify_capture,
-            notify_release,
+            release_slot,
             cancellation_token,
             terminated: false,
         };
@@ -269,7 +274,7 @@ impl LibeiInputCapture {
 async fn do_capture(
     input_capture: *const InputCapture,
     mut capture_event: Receiver<LibeiNotifyEvent>,
-    notify_release: Arc<Notify>,
+    release_slot: Rc<RefCell<Option<CancellationToken>>>,
     session: Option<(Session<InputCapture>, BitFlags<Capabilities>)>,
     event_tx: Sender<(Position, CaptureEvent)>,
     cancellation_token: CancellationToken,
@@ -327,7 +332,7 @@ async fn do_capture(
                 &event_tx,
                 &active_clients,
                 &mut next_barrier_id,
-                &notify_release,
+                &release_slot,
                 (cancel_session.clone(), cancel_update.clone()),
             );
 
@@ -364,13 +369,77 @@ async fn do_capture(
     }
 }
 
+/// After releasing an activation, ignore new activations briefly. The pointer
+/// rests on the edge right after crossing, so queued barrier signals from that
+/// push must be released without starting another capture.
+const PORTAL_HANDOVER_GRACE: Duration = Duration::from_millis(600);
+
+struct ActiveActivation {
+    activated: Activated,
+    pos: Position,
+    barrier: Option<ICBarrier>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActivationAction {
+    Begin,
+    Track,
+    ReleaseStale,
+}
+
+fn activation_action(active: bool, in_grace: bool) -> ActivationAction {
+    if active {
+        ActivationAction::Track
+    } else if in_grace {
+        ActivationAction::ReleaseStale
+    } else {
+        ActivationAction::Begin
+    }
+}
+
+fn activation_target(
+    activated: &Activated,
+    barriers: &[ICBarrier],
+    pos_for_barrier_id: &HashMap<BarrierID, Position>,
+) -> (Position, Option<ICBarrier>) {
+    let barrier_id = match activated.barrier_id() {
+        Some(ActivatedBarrier::Barrier(id)) => id,
+        // workaround for KDE plasma not reporting barrier ids
+        Some(ActivatedBarrier::UnknownBarrier) | None => find_corresponding_client(
+            barriers,
+            activated
+                .cursor_position()
+                .expect("no cursor position reported by compositor"),
+        ),
+    };
+    let (barrier_id, pos) = match pos_for_barrier_id.get(&barrier_id) {
+        Some(pos) => (barrier_id, *pos),
+        None => {
+            log::warn!("INVALID BARRIER ID: Id {barrier_id} does not exist!");
+            let id = find_corresponding_client(
+                barriers,
+                activated
+                    .cursor_position()
+                    .expect("no cursor position reported by compositor"),
+            );
+            let pos = *pos_for_barrier_id.get(&id).expect("invalid barrier id");
+            (id, pos)
+        }
+    };
+    let barrier = barriers
+        .iter()
+        .copied()
+        .find(|b| b.barrier_id == barrier_id);
+    (pos, barrier)
+}
+
 async fn do_capture_session(
     input_capture: &InputCapture,
     session: &mut Session<InputCapture>,
     event_tx: &Sender<(Position, CaptureEvent)>,
     active_clients: &[Position],
     next_barrier_id: &mut NonZeroU32,
-    notify_release: &Notify,
+    release_slot: &Rc<RefCell<Option<CancellationToken>>>,
     cancel: (CancellationToken, CancellationToken),
 ) -> Result<(), CaptureError> {
     let (cancel_session, cancel_update) = cancel;
@@ -418,64 +487,87 @@ async fn do_capture_session(
         // receiver for activation tokens
         let mut activated = input_capture.receive_activated().await?;
         let mut ei_devices_changed = false;
+        let mut active: Option<ActiveActivation> = None;
+        let mut suppress_until: Option<Instant> = None;
         loop {
+            let active_token = release_slot.borrow().clone();
             tokio::select! {
                 activated = activated.next() => {
                     let activated = activated.ok_or(CaptureError::ActivationClosed)?;
                     log::debug!("activated: {activated:?}");
-
-                    // get barrier id from activation
-                    let barrier_id = match activated.barrier_id() {
-                        Some(ActivatedBarrier::Barrier(id)) => id,
-                        // workaround for KDE plasma not reporting barrier ids
-                        Some(ActivatedBarrier::UnknownBarrier) | None => find_corresponding_client(&barriers, activated.cursor_position().expect("no cursor position reported by compositor")),
-                    };
-
-                    // find client corresponding to barrier
-                    let (barrier_id, pos) = match pos_for_barrier_id.get(&barrier_id) {
-                        Some(pos) => (barrier_id, *pos),
-                        None => {
-                            log::warn!("INVALID BARRIER ID: Id {barrier_id} does not exist!");
-                            let id = find_corresponding_client(
-                                &barriers,
-                                activated
-                                    .cursor_position()
-                                    .expect("no cursor position reported by compositor"),
-                            );
-                            let pos = *pos_for_barrier_id.get(&id).expect("invalid barrier id");
-                            (id, pos)
+                    let (pos, barrier) =
+                        activation_target(&activated, &barriers, &pos_for_barrier_id);
+                    let in_grace = suppress_until.is_some_and(|until| Instant::now() < until);
+                    match activation_action(active.is_some(), in_grace) {
+                        ActivationAction::Track => {
+                            // The portal can emit several activations for one push
+                            // against an edge; only the newest activation can be
+                            // released, so track it without sending Begin again.
+                            if let Some(current) = active.as_mut() {
+                                log::debug!("activation superseded while capturing; tracking the latest one");
+                                current.activated = activated;
+                                current.pos = pos;
+                                current.barrier = barrier;
+                                current_pos.replace(Some(pos));
+                            }
                         }
-                    };
-                    let barrier = barriers.iter().copied().find(|b| b.barrier_id == barrier_id);
-                    current_pos.replace(Some(pos));
-
-                    // client entered => send event
-                    event_tx.send((pos, CaptureEvent::Begin)).await.expect("no channel");
-
-                    tokio::select! {
-                        _ = notify_release.notified() => { /* capture release */
-                            log::debug!("release session requested");
-                        },
-                        _ = release_session.notified() => { /* release session */
-                            log::debug!("ei devices changed");
-                            ei_devices_changed = true;
-                        },
-                        _ = cancel_session.cancelled() => { /* kill session notify */
-                            log::debug!("session cancel requested");
-                            break
-                        },
+                        ActivationAction::ReleaseStale => {
+                            log::debug!("releasing stale activation during handover grace");
+                            if let Err(e) = release_capture(
+                                input_capture,
+                                session,
+                                &activated,
+                                pos,
+                                barrier,
+                            )
+                            .await
+                            {
+                                log::warn!("could not release stale input capture activation: {e}");
+                            }
+                        }
+                        ActivationAction::Begin => {
+                            suppress_until = None;
+                            current_pos.replace(Some(pos));
+                            let token = CancellationToken::new();
+                            *release_slot.borrow_mut() = Some(token);
+                            // client entered => send event
+                            event_tx.send((pos, CaptureEvent::Begin)).await.expect("no channel");
+                            active = Some(ActiveActivation {
+                                activated,
+                                pos,
+                                barrier,
+                            });
+                        }
                     }
-
-                    release_capture(input_capture, session, activated, pos, barrier).await?;
-
                 }
-                _ = notify_release.notified() => { /* capture release -> we are not capturing anyway, so ignore */
-                    log::debug!("release session requested");
-                },
+                _ = async {
+                    match active_token.as_ref() {
+                        Some(token) => token.cancelled().await,
+                        None => std::future::pending::<()>().await,
+                    }
+                } => {
+                    if let Some(current) = active.take() {
+                        *release_slot.borrow_mut() = None;
+                        current_pos.replace(None);
+                        log::debug!(
+                            "releasing input capture activation {:?}",
+                            current.activated.activation_id()
+                        );
+                        release_capture(
+                            input_capture,
+                            session,
+                            &current.activated,
+                            current.pos,
+                            current.barrier,
+                        )
+                        .await?;
+                        suppress_until = Some(Instant::now() + PORTAL_HANDOVER_GRACE);
+                    }
+                }
                 _ = release_session.notified() => { /* release session */
                     log::debug!("ei devices changed");
                     ei_devices_changed = true;
-                },
+                }
                 _ = cancel_session.cancelled() => { /* kill session notify */
                     log::debug!("session cancel requested");
                     break
@@ -488,6 +580,8 @@ async fn do_capture_session(
                 break;
             }
         }
+        release_slot.borrow_mut().take();
+        current_pos.replace(None);
         // cancel libei task
         log::debug!("session exited: killing libei task");
         cancel_ei_handler.cancel();
@@ -543,7 +637,7 @@ fn release_cursor_position(
 async fn release_capture(
     input_capture: &InputCapture,
     session: &Session<InputCapture>,
-    activated: Activated,
+    activated: &Activated,
     current_pos: Position,
     barrier: Option<ICBarrier>,
 ) -> Result<(), CaptureError> {
@@ -660,7 +754,9 @@ impl LanMouseInputCapture for LibeiInputCapture {
     }
 
     async fn release(&mut self) -> Result<(), CaptureError> {
-        self.notify_release.notify_waiters();
+        if let Some(token) = self.release_slot.borrow().as_ref() {
+            token.cancel();
+        }
         Ok(())
     }
 
@@ -793,6 +889,17 @@ mod tests {
         assert_eq!(
             release_cursor_position((100.0, 200.0), None, Position::Bottom),
             (100.0, 199.0)
+        );
+    }
+
+    #[test]
+    fn activation_action_tracks_latest_and_releases_stale_in_grace() {
+        assert_eq!(activation_action(false, false), ActivationAction::Begin);
+        assert_eq!(activation_action(true, false), ActivationAction::Track);
+        assert_eq!(activation_action(true, true), ActivationAction::Track);
+        assert_eq!(
+            activation_action(false, true),
+            ActivationAction::ReleaseStale
         );
     }
 }

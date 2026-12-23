@@ -46,7 +46,11 @@ const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
 const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
-const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(2);
+/// Tolerate short Wi-Fi and peer stalls before dropping the link. Capture
+/// stays active through a brief pause instead of being released.
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
+/// A connection that stayed up this long resets the reconnect backoff.
+const STABLE_CONNECTION: Duration = Duration::from_secs(10);
 
 type Transport = Arc<dyn Conn + Send + Sync>;
 
@@ -337,6 +341,7 @@ async fn run_connection(
                 },
             );
             log::info!("client {handle} connected @ {addr}");
+            let connected_at = Instant::now();
             let last_pong = Cell::new(None);
             let changed = tokio::select! {
                 biased;
@@ -354,7 +359,9 @@ async fn run_connection(
                 }
                 continue;
             }
-            if last_pong.get().is_some() {
+            // A link that drops soon after it came up keeps the growing
+            // backoff, so a flapping peer is not reconnected every second.
+            if last_pong.get().is_some() && connected_at.elapsed() >= STABLE_CONNECTION {
                 retry_delay = INITIAL_RETRY_DELAY;
             }
         } else if let Err(error) = connection {

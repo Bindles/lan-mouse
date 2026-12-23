@@ -33,6 +33,11 @@ if grep -q "netsh advfirewall firewall add rule" "$installer"; then
 else
   bad "installer has no firewall rule add"
 fi
+if grep -q "Port = '4244'" "$installer"; then
+  ok "installer opens TCP 4244 for the helper"
+else
+  bad "installer does not open TCP 4244 for the helper"
+fi
 if grep -qiE "convertto-securestring|get-credential|cmdkey|password" "$installer"; then
   bad "installer must not ask for or store credentials"
 else

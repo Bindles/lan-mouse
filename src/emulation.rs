@@ -17,6 +17,10 @@ use tokio::{
     task::{JoinHandle, spawn_local},
 };
 
+/// Silence from a peer before its input control is dropped. Long enough to
+/// survive a short Wi-Fi or peer stall; short enough to release held keys.
+const PEER_STALE_TIMEOUT: Duration = Duration::from_secs(5);
+
 /// emulation handling events received from a listener
 pub(crate) struct Emulation {
     task: JoinHandle<()>,
@@ -319,7 +323,7 @@ impl ListenTask {
                 _ = interval.tick() => {
                     let stale: Vec<SocketAddr> = last_response
                         .iter()
-                        .filter(|(_, instant)| instant.elapsed() > Duration::from_secs(2))
+                        .filter(|(_, instant)| instant.elapsed() > PEER_STALE_TIMEOUT)
                         .map(|(&addr, _)| addr)
                         .collect();
                     for addr in stale {

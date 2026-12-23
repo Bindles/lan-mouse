@@ -235,8 +235,8 @@ impl Service {
     }
 
     /// Shut the daemon down when no peer has been seen for the configured
-    /// number of hours. The systemd unit does not restart it; the user starts
-    /// Lan Mouse again by hand.
+    /// number of minutes. The systemd unit does not restart a clean exit; on
+    /// Linux the wake timer starts it again when the peer answers ping.
     fn check_idle_shutdown(&mut self) -> bool {
         let Some(limit) = self.config.idle_shutdown_duration() else {
             return false;
@@ -253,8 +253,8 @@ impl Service {
         }
         if self.last_peer_seen.elapsed() >= limit {
             log::warn!(
-                "no peer detected for {} hour(s); shutting Lan Mouse off",
-                self.config.idle_shutdown_hours()
+                "no peer detected for {} minute(s); shutting Lan Mouse off",
+                self.config.idle_shutdown_minutes()
             );
             crate::extras::clear();
             return true;

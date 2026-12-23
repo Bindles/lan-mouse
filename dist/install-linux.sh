@@ -135,11 +135,56 @@ ExecStart=%h/.local/bin/lan-mouse handoff daemon
 Restart=no
 LM_UNIT
 
+cat > "$unit_dir/lan-mouse-wake.service" <<'LM_UNIT'
+[Unit]
+Description=Start Lan Mouse when the paired PC is on
+After=graphical-session.target
+BindsTo=graphical-session.target
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/lan-mouse wake
+LM_UNIT
+
+cat > "$unit_dir/lan-mouse-helper.service" <<'LM_UNIT'
+[Unit]
+Description=Lan Mouse Helper (power and Buffy tasks)
+After=graphical-session.target
+BindsTo=graphical-session.target
+
+[Service]
+ExecStart=%h/.local/bin/lan-mouse helper serve
+Restart=on-failure
+RestartSec=2
+
+[Install]
+WantedBy=graphical-session.target
+LM_UNIT
+
+cat > "$unit_dir/lan-mouse-wake.timer" <<'LM_UNIT'
+[Unit]
+Description=Start Lan Mouse when the paired PC is on
+After=graphical-session.target
+BindsTo=graphical-session.target
+
+[Timer]
+OnBootSec=45s
+OnUnitActiveSec=30s
+AccuracySec=5s
+Unit=lan-mouse-wake.service
+
+[Install]
+WantedBy=graphical-session.target
+LM_UNIT
+
 # Linux mouse sharing starts at graphical login; handoff stays off until extras are on.
+# The power/Buffy helper unit is written but never enabled by the installer:
+# run `lan-mouse helper serve --token <token>` once and enable it only if this PC is managed.
 ln -sfn "$unit_dir/lan-mouse.service" "$wants_dir/lan-mouse.service"
-rm -f "$wants_dir/lan-mouse-handoff.service"
+ln -sfn "$unit_dir/lan-mouse-wake.timer" "$wants_dir/lan-mouse-wake.timer"
+rm -f "$wants_dir/lan-mouse-handoff.service" "$wants_dir/lan-mouse-helper.service"
 for target in default.target multi-user.target; do
-  rm -f "$unit_dir/$target.wants/lan-mouse.service" "$unit_dir/$target.wants/lan-mouse-handoff.service"
+  rm -f "$unit_dir/$target.wants/lan-mouse.service" "$unit_dir/$target.wants/lan-mouse-handoff.service" "$unit_dir/$target.wants/lan-mouse-wake.timer"
 done
 
 if [ "$start" -eq 0 ]; then
@@ -149,6 +194,7 @@ fi
 
 systemctl --user daemon-reload >/dev/null 2>&1 || true
 systemctl --user disable lan-mouse-handoff.service >/dev/null 2>&1 || true
+systemctl --user start lan-mouse-wake.timer >/dev/null 2>&1 || true
 "$bin_dir/lan-mouse" start
 
 # Add only the Lan Mouse ports when ufw is active. Never ask for a password here.

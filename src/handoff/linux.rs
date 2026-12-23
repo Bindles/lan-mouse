@@ -2105,7 +2105,7 @@ fn ensure_launcher() {
     let _ = fs::create_dir_all(&apps);
     let desktop = apps.join("lan-mouse-start.desktop");
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=Start Lan Mouse\nComment=Start basic mouse and keyboard sharing. Stops window handoff and clears Transfer mode.\nExec={}\nIcon=input-mouse\nTerminal=false\nCategories=Utility;Network;\nStartupNotify=false\n",
+        "[Desktop Entry]\nType=Application\nName=Start Lan Mouse\nComment=Start basic mouse, keyboard and clipboard sharing. Stops window handoff and clears Transfer mode.\nExec={}\nIcon=input-mouse\nTerminal=false\nCategories=Utility;Network;\nStartupNotify=false\n",
         launcher.display()
     );
     if fs::read_to_string(&desktop).ok().as_deref() != Some(text.as_str()) {
@@ -2135,10 +2135,27 @@ fn ensure_login_start() {
         let _ = fs::remove_file(&link);
         let _ = std::os::unix::fs::symlink(&unit, &link);
     }
+    // The wake timer starts the mouse service again after idle shutdown as
+    // soon as the paired PC answers ping.
+    let wake_unit = unit_dir.join("lan-mouse-wake.timer");
+    let wake_link = wants.join("lan-mouse-wake.timer");
+    if wake_unit.is_file() {
+        if fs::read_link(&wake_link).ok().as_deref() != Some(wake_unit.as_path()) {
+            let _ = fs::remove_file(&wake_link);
+            let _ = std::os::unix::fs::symlink(&wake_unit, &wake_link);
+        }
+    } else {
+        let _ = fs::remove_file(&wake_link);
+    }
     let _ = fs::remove_file(wants.join("lan-mouse-handoff.service"));
     for dir in ["default.target.wants", "multi-user.target.wants"] {
-        let _ = fs::remove_file(unit_dir.join(dir).join("lan-mouse.service"));
-        let _ = fs::remove_file(unit_dir.join(dir).join("lan-mouse-handoff.service"));
+        for name in [
+            "lan-mouse.service",
+            "lan-mouse-handoff.service",
+            "lan-mouse-wake.timer",
+        ] {
+            let _ = fs::remove_file(unit_dir.join(dir).join(name));
+        }
     }
     let _ = std::process::Command::new("systemctl")
         .args(["--user", "daemon-reload"])
@@ -2146,6 +2163,11 @@ fn ensure_login_start() {
     let _ = std::process::Command::new("systemctl")
         .args(["--user", "disable", "lan-mouse-handoff.service"])
         .output();
+    if wake_unit.is_file() {
+        let _ = std::process::Command::new("systemctl")
+            .args(["--user", "start", "lan-mouse-wake.timer"])
+            .output();
+    }
 }
 
 /// Basic start: enable login start, stop window handoff, clear Transfer mode,
@@ -2318,7 +2340,7 @@ pub fn watch(
     targets: Vec<HandoffTarget>,
     persistent: bool,
     mouse_port: u16,
-    idle_hours: u64,
+    idle_minutes: u64,
 ) -> Result<(), String> {
     let summary: Vec<String> = targets
         .iter()
@@ -2347,7 +2369,8 @@ pub fn watch(
     let mut last_monitors = Instant::now() - Duration::from_secs(10);
     let mut last_peer_seen = Instant::now();
     let mut last_idle_check = Instant::now();
-    let idle_limit = (idle_hours > 0).then(|| Duration::from_secs(idle_hours.saturating_mul(3600)));
+    let idle_limit =
+        (idle_minutes > 0).then(|| Duration::from_secs(idle_minutes.saturating_mul(60)));
     let exe = crate::current_exe().map_err(|e| e.to_string())?;
     loop {
         // Poll slowly and only enumerate windows while the pointer is near the
@@ -2359,7 +2382,7 @@ pub fn watch(
                 last_peer_seen = Instant::now();
             } else if idle_limit.is_some_and(|limit| last_peer_seen.elapsed() >= limit) {
                 log::warn!(
-                    "no peer detected for {idle_hours} hour(s); shutting Lan Mouse handoff off"
+                    "no peer detected for {idle_minutes} minute(s); shutting Lan Mouse handoff off"
                 );
                 crate::extras::clear();
                 return Ok(());

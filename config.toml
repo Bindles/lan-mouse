@@ -7,6 +7,12 @@ release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "Ke
 # optional port (defaults to 4242)
 port = 4242
 
+# clipboard sync is always on in basic mode
+clipboard = true
+
+# shut Lan Mouse off after this many minutes with no peer (default: 5, 0 = never)
+idle_shutdown_minutes = 5
+
 # list of authorized tls certificate fingerprints that
 # are accepted for incoming traffic
 [authorized_fingerprints]

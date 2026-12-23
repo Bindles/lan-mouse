@@ -454,7 +454,7 @@ cat > "$HOME/.local/share/applications/lan-mouse-start.desktop" <<LM_DESKTOP
 [Desktop Entry]
 Type=Application
 Name=Start Lan Mouse
-Comment=Start basic mouse and keyboard sharing. Stops window handoff and clears Transfer mode.
+Comment=Start basic mouse, keyboard and clipboard sharing. Stops window handoff and clears Transfer mode.
 Exec=$HOME/.local/bin/lan-mouse-start
 Icon=input-mouse
 Terminal=false

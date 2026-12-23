@@ -16,7 +16,7 @@ This writes `dist/lan-mouse-linux-x86_64.tar.gz` with the release binaries and
 The installer copies `lan-mouse`, `lan-mouse-ui` and `lan-mouse-command-center`
 to `~/.local/bin`, writes the two desktop entries and the systemd user units,
 enables `lan-mouse.service` at graphical login (the handoff unit stays off),
-and runs `lan-mouse start` (basic mouse and keyboard sharing only). If UFW is active it adds only the missing
+and runs `lan-mouse start` (mouse, keyboard and clipboard sharing; files, handoff, messages and phone stay off). If UFW is active it adds only the missing
 4242/4243 rules with `sudo -n`; it never asks for a password. Use
 `--no-start` to write files only. It needs no repo and no Cargo. The check
 script `scripts/install-linux-check.sh` covers the install and package path in
@@ -54,7 +54,7 @@ a temp home. The Windows installer is the other half of the package:
   in flight. With 3 PCs, copied files go to every linked PC once.
 - Release hotkey: press all five keys together, `Left Ctrl + Left Shift + Left Super + Left Alt + Esc`, on Linux to lock the mouse back to the local screen. On Windows press `Left Ctrl + Left Shift + Left Alt + Left Win + Esc` to release Windows input capture; this also tells the other PC to release keys and capture. In `config.toml` on both PCs set `release_bind = [ "KeyLeftCtrl", "KeyLeftShift", "KeyLeftMeta", "KeyLeftAlt", "KeyEsc" ]`. Five keys together cannot fire while playing a game that uses WASD. If Windows input is stuck, tap Left Ctrl twice while control is on Windows to clear a local Ctrl, or press `Ctrl + Alt + Del` (Lan Mouse cannot block it), open Task Manager, and end `lan-mouse.exe` and `lan-mouse-handoff.exe`.
 - Desk map: the simple view shows this PC in the middle and each paired PC on its edge (left, right, top, bottom) with online, paused or offline state. The same edge works for mouse, Ctrl-drag window handoff and file drag. Up to 3 PCs total (this PC plus 2 peers).
-- Linux mouse sharing starts at graphical login and restarts after a crash (`Restart=on-failure`). **Start Lan Mouse** or `lan-mouse start` resets to basics: clears Transfer mode, stops window handoff and restarts mouse sharing. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode and handoff stay off until you tap F1 and turn them on in Options.
+- Linux mouse, keyboard and clipboard sharing start at graphical login and restart after a crash (`Restart=on-failure`). Clipboard sync is always on in basic mode and needs no confirmation. **Start Lan Mouse** or `lan-mouse start` resets to basics: starts clipboard sharing, clears Transfer mode, stops window handoff and restarts mouse sharing. Windows does not start at login: click **Start Lan Mouse** after you sign in. Transfer mode (files, messages, phone and window handoff) and handoff stay off until you tap F1 and turn them on in Options.
 - GPUI settings window + tray icon: shows the local fingerprint, port,
   capture/emulation state, authorized devices, permission requests, screen
   clients (activate/deactivate, rotate position, remove), and add-client
@@ -345,23 +345,28 @@ for when PC3 is online.
 ### Linux
 
 `lan-mouse.service` is enabled for the graphical login session, so mouse,
-keyboard sharing start at login. `lan-mouse-handoff.service` stays disabled and
-starts only while Transfer mode is on for this session. Clipboard sync, file
-transfer, window handoff, messages, phone page, Transfer mode and Game mode are
-all off by default; old `config.toml` true values are ignored.
+keyboard and clipboard sharing start at login. `lan-mouse-handoff.service` stays
+disabled and starts only while Transfer mode is on for this session. Clipboard
+sync is always on and old `config.toml` false values are ignored. File transfer,
+window handoff, messages, phone page, Transfer mode and Game mode are all off by
+default; old `config.toml` true values are ignored.
 The mouse unit uses `Restart=on-failure` and `RestartSec=2`, so a crash or
-dropped link recovers by itself. It does not shut itself off when idle
-(`idle_shutdown_hours = 0`). The handoff unit stays `Restart=no` and is never
-enabled at login.
+dropped link recovers by itself. It shuts itself off after 5 minutes with no
+other PC connected (`idle_shutdown_minutes = 5`; `0` = never). The
+`lan-mouse-wake.timer` runs `lan-mouse wake` every 30 s: when the mouse service
+is stopped, it pings the configured peer PCs and starts it again as soon as
+one answers, so Lan Mouse stays off while the other PC is off. The handoff
+unit stays `Restart=no` and is never enabled at login.
 
 - `lan-mouse.service`: mouse and keyboard sharing (starts at login).
+- `lan-mouse-wake.timer`: starts the mouse service again when the other PC is on.
 - `lan-mouse-handoff.service`: handoff receiver and edge watcher (not enabled; only while Transfer mode is on).
 
-You can start or repair basic mouse sharing at any time by clicking **Start
-Lan Mouse** in the app launcher, or with `lan-mouse start`. It clears Transfer
+You can start or repair basic mouse, keyboard and clipboard sharing at any
+time by clicking **Start Lan Mouse** in the app launcher, or with `lan-mouse start`. It starts clipboard sharing, clears Transfer
 mode, stops window handoff, refreshes the launcher and keeps login start
 enabled. Tap F1 and confirm **Turn on window handoff** in Options (or run `lan-mouse extras on --confirm`) to turn on Transfer mode in
-Options; that starts the handoff service too. Tap F1 to open Options, where
+Options for files, messages, phone page and window handoff; that starts the handoff service too. Tap F1 to open Options, where
 you can turn Game mode and Transfer mode on or off and change drag process
 settings.
 
@@ -495,9 +500,16 @@ lan-mouse center --json
 ### Command Center app (all PCs and phones)
 
 The header puts the title on top and the status pill and buttons (pill,
-**Lock mouse**, **Transfer**, **Keys [Super+F1]**, **Refresh**, **Start Lan
-Mouse**, **Open Settings**) in a row below, so the buttons fit at 1160-1280
-px without clipping.
+**Lock mouse**, **Risky features**, **Keys [Super+F1]**, **Refresh**, **Start
+Lan Mouse**, **Open Settings**) in a row below, so the buttons fit at
+1160-1280 px without clipping.
+
+The **Risky features: OFF** header button is the explicit switch for
+drag-and-drop files, drag-and-drop windows, desk messages and remote prompts,
+and the phone page. Click it to open a warning dialog; click **Turn on risky
+features** to turn them on (Cancel is the default). While on, it reads **Risky
+features: ON** and one click turns them off. Mouse, keyboard and clipboard
+sharing always work while it is off.
 
 Open **Lan Mouse Command Center** from the app launcher, select **Open
 Command Center** in Settings, or run:
@@ -516,10 +528,11 @@ known, and the IP, with **Find**, **Copy IP** and **Ping**. **Update all**
 skips phones and **Ping all** includes them. The desk buttons run **Scan
 all**, **Ping all**, **Update all**, **Repair this PC** and **Phone page**.
 The **Desk messages** card at the top sends one message to every linked PC
-and the phone page (see below). The header has **Lock mouse**, **Transfer**
-and **Keys [Super+F1]** buttons. Tap F1 in the window to open Options (game
-mode, transfer mode, drag process settings); the Lock mouse and Transfer
-buttons toggle their switches directly (see below).
+and the phone page (see below). The header has **Lock mouse**, **Risky
+features** and **Keys [Super+F1]** buttons. The Risky features button asks for
+confirmation before turning extras on. Tap F1 in the window to open Options
+(game mode, transfer mode, drag process settings); the Lock mouse button
+toggles its switch directly (see below).
 **All devices**
 shows the device count and scan age. The window shows
 **This PC - device manager**, **Network manager** and a **Command runner**
@@ -660,10 +673,11 @@ a tap always works. Holding F1 while dragging a window marks a gesture so the
 release does not open Options. Linux Options toggles Game mode (lock the mouse
 to this PC until you turn it off) and Transfer mode, edits drag process JPEG
 quality and frames per second in `handoff.toml`, and opens Advanced settings,
-the key sheet or Command Center. Transfer mode, Game mode, clipboard sync, file transfer, handoff, messages and
-the phone page start off by default; old config true values are ignored and
-nothing captures files, processes or windows or syncs the clipboard until
-Transfer mode is on for this session. Turning Transfer mode on always asks for confirmation; plain `extras on` without `--confirm` is refused. The Linux Options panel was last
+the key sheet or Command Center. Clipboard sync is always on in basic mode and
+old `clipboard = false` values are ignored. Game mode, file transfer, handoff,
+messages and the phone page start off by default; old config true values are
+ignored and nothing captures files, processes or windows until Transfer mode is
+on for this session. Turning Transfer mode on always asks for confirmation; plain `extras on` without `--confirm` is refused. The Linux Options panel was last
 live-checked on 2026-12-21 (screenshot
 `dist/screenshot-options-linux.png`); the new tap-to-open build was not live
 checked on either PC yet. On Linux **SUPER + F1** opens the Lan Mouse key sheet

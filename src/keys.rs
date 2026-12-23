@@ -38,7 +38,7 @@ pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'
         ("SUPER + K", "Open all Omarchy keys."),
         (
             "Clipboard",
-            "Off by default. Needs Transfer mode on, with explicit confirmation in Options.",
+            "Always on in basic mode: text, rich text and images sync with connected devices.",
         ),
     ]
 }

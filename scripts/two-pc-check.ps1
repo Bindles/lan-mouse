@@ -14,8 +14,9 @@ if (Test-Path $exe) { Row PASS "binary" $exe } else { Row FAIL "binary" "missing
 $procs = Get-CimInstance Win32_Process -Filter "Name = 'lan-mouse.exe' OR Name = 'lan-mouse-handoff.exe'" -ErrorAction SilentlyContinue
 $mouseProc = $procs | Where-Object { $_.Name -eq 'lan-mouse.exe' -and $_.CommandLine -notmatch 'handoff' }
 $handoffProc = $procs | Where-Object { $_.Name -eq 'lan-mouse-handoff.exe' -or $_.CommandLine -match 'handoff' }
-# Basic mode: only Transfer mode (the runtime extras flag) allows clipboard,
-# files, handoff and their ports. Old config true values are ignored.
+# Basic mode: clipboard is always on, so TCP 4242 listens. Transfer mode (the
+# runtime extras flag) allows files, handoff, messages and phone. Old config
+# true values are ignored.
 $extrasOn = $false
 try { $extrasOn = ((& $exe extras status --json 2>$null | Out-String) | ConvertFrom-Json).extras -eq $true } catch {}
 if ($mouseProc) { Row PASS "process lan-mouse" "running" }
@@ -54,9 +55,10 @@ if ($udp) {
 else { Row PASS "udp 4243" "off (only on in Transfer mode)" }
 $tcp = Get-NetTCPConnection -LocalPort 4242 -State Listen -ErrorAction SilentlyContinue
 if ($tcp) {
-  if ($extrasOn) { Row PASS "tcp 4242" "listening" } else { Row FAIL "tcp 4242" "listening while Transfer mode is off" }
-} elseif ($extrasOn) { Row FAIL "tcp 4242" "not listening (Transfer mode is on)" }
-else { Row PASS "tcp 4242" "off (only on in Transfer mode)" }
+  Row PASS "tcp 4242" "listening (clipboard sync)"
+} else {
+  Row FAIL "tcp 4242" "not listening (clipboard sync is always on)"
+}
 ""
 "Summary: $pass passed, $fail failed"
 "Human checks still needed: pointer both ways, keys, wheel, release hotkey, Ctrl+V,"

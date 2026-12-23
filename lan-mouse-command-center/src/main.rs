@@ -26,6 +26,7 @@ fn main() {
 mod linux_ui {
     use std::{
         cell::{Cell, RefCell},
+        fs,
         path::PathBuf,
         process::{Command, Stdio},
         rc::Rc,
@@ -35,6 +36,7 @@ mod linux_ui {
 
     use gtk::prelude::*;
     use gtk::{gdk, glib};
+    use lan_mouse_center::power::{self, HelperReply, HelperRequest, PowerConfig, ShutdownMode};
     use lan_mouse_center::{CenterReport, format_bytes, format_duration};
 
     use crate::model::*;
@@ -70,6 +72,9 @@ button.game-on { background-color: #14532d; border-color: #22c55e; color: #dcfce
 button.game-on:hover { background-color: #166534; }
 button.extras-on { background-color: #3a2f12; border-color: #f59e0b; color: #fde68a; font-weight: bold; }
 button.extras-on:hover { background-color: #4a3a12; }
+button.power-on { background-color: #3a2f12; border-color: #f59e0b; color: #fde68a; font-weight: bold; }
+button.power-on:hover { background-color: #4a3a12; }
+.bad-text { color: #f87171; }
 entry { background-image: none; background-color: #1b2029; color: #e6e8eb; border: 1px solid #2e3645; border-radius: 6px; padding: 6px 10px; min-height: 0; box-shadow: none; }
 entry:focus { border-color: #3b82f6; }
 .output-frame { background-color: #12161d; border: 1px solid #1f2530; border-radius: 8px; padding: 8px; }
@@ -98,8 +103,38 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         scanned: bool,
     }
 
+    #[derive(Clone)]
+    struct PromptTask {
+        pc_ip: String,
+        pc_port: u16,
+        pc_name: String,
+        task_id: String,
+        status: String,
+        output: String,
+        exit_code: Option<i32>,
+        logged: bool,
+    }
+
+    struct PowerDesk {
+        gate: bool,
+        helpers: Vec<Option<HelperReply>>,
+        task: Option<PromptTask>,
+        history: Vec<HistoryEntry>,
+    }
+
     enum Msg {
         Desk(Box<DeskMsg>),
+        Power(Box<PowerDesk>),
+        PowerTaskStarted {
+            task: PromptTask,
+            message: String,
+        },
+        PowerDone {
+            title: String,
+            message: String,
+            ok: bool,
+            output: String,
+        },
         ActionDone {
             title: String,
             message: String,
@@ -148,6 +183,24 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         last_scan: Option<Instant>,
         next_refresh: Instant,
         active_pid: Arc<Mutex<Option<u32>>>,
+        power_gate_btn: gtk::Button,
+        power_meta: gtk::Label,
+        power_pcs_box: gtk::Box,
+        power_prompt_target: gtk::ComboBoxText,
+        power_prompt_view: gtk::TextView,
+        power_send_btn: gtk::Button,
+        power_task_label: gtk::Label,
+        power_task_view: gtk::TextView,
+        power_history_box: gtk::Box,
+        power_history_meta: gtk::Label,
+        power_cfg: PowerConfig,
+        power_gate: bool,
+        power_refreshing: bool,
+        power_busy: bool,
+        power_last_check: Option<Instant>,
+        power_helpers: Vec<Option<HelperReply>>,
+        power_task: Option<PromptTask>,
+        power_history: Vec<HistoryEntry>,
     }
 
     pub fn run() {
@@ -1037,8 +1090,277 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         container.append(&buttons);
     }
 
+    fn power_idle_choices(
+        idle_minutes: u32,
+        never_shutdown: bool,
+    ) -> (Vec<(String, u32, bool)>, usize) {
+        let mut out = vec![
+            ("Never".to_string(), 5, true),
+            ("Off (no auto-shutdown)".to_string(), 0, false),
+            ("5 min".to_string(), 5, false),
+            ("10 min".to_string(), 10, false),
+            ("15 min".to_string(), 15, false),
+            ("30 min".to_string(), 30, false),
+            ("60 min".to_string(), 60, false),
+        ];
+        if never_shutdown {
+            return (out, 0);
+        }
+        if idle_minutes == 0 {
+            return (out, 1);
+        }
+        if let Some(i) = out
+            .iter()
+            .position(|(_, mins, never)| !*never && *mins == idle_minutes)
+        {
+            return (out, i);
+        }
+        out.push((format!("{idle_minutes} min"), idle_minutes, false));
+        let i = out.len() - 1;
+        (out, i)
+    }
+
+    fn power_capture_active() -> bool {
+        fs::read_to_string(runtime_dir_path().join("lan-mouse-captured"))
+            .map(|text| text.trim() == "1")
+            .unwrap_or(false)
+    }
+
+    fn render_power(state: &Rc<RefCell<State>>) {
+        let (gate, cfg, helpers, task, history, busy, last_check) = {
+            let s = state.borrow();
+            (
+                s.power_gate,
+                s.power_cfg.clone(),
+                s.power_helpers.clone(),
+                s.power_task.clone(),
+                s.power_history.clone(),
+                s.power_busy,
+                s.power_last_check,
+            )
+        };
+        let gate_btn = state.borrow().power_gate_btn.clone();
+        gate_btn.set_label(power_controls_label(gate));
+        if gate {
+            gate_btn.add_css_class("power-on");
+        } else {
+            gate_btn.remove_css_class("power-on");
+        }
+        gate_btn.set_sensitive(!busy);
+
+        let power_meta = state.borrow().power_meta.clone();
+        power_meta.set_text(&if gate {
+            match last_check {
+                Some(t) => format!("ON - helpers checked {}s ago", t.elapsed().as_secs()),
+                None => "ON - checking helpers...".to_string(),
+            }
+        } else {
+            "OFF - helpers disarmed".to_string()
+        });
+
+        let series = state.borrow().power_pcs_box.clone();
+        while let Some(child) = series.first_child() {
+            series.remove(&child);
+        }
+        if cfg.pcs.is_empty() {
+            series.append(&muted_label(
+                "No managed PCs. Add them to power.toml in your Lan Mouse config folder.",
+            ));
+        }
+        for (idx, pc) in cfg.pcs.iter().enumerate() {
+            let helper = helpers.get(idx).and_then(|h| h.as_ref());
+            let online = helper.is_some_and(|r| r.ok);
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            row.add_css_class("row");
+            let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let name = gtk::Label::new(Some(&pc.label()));
+            name.add_css_class("row-title");
+            top.append(&name);
+            let badge = gtk::Label::new(Some(if online {
+                "Online"
+            } else if helper.is_some() {
+                "Refused"
+            } else {
+                "Offline"
+            }));
+            badge.add_css_class("badge");
+            badge.add_css_class(if online { "b-good" } else { "b-muted" });
+            top.append(&badge);
+            row.append(&top);
+
+            let (status, _tone) = helper_status_text(pc, helper);
+            let status_lbl = gtk::Label::new(Some(&status));
+            status_lbl.add_css_class("muted");
+            status_lbl.set_xalign(0.0);
+            status_lbl.set_wrap(true);
+            row.append(&status_lbl);
+
+            let mac = if pc.normalized_mac().is_empty() {
+                pc.mac.clone()
+            } else {
+                pc.normalized_mac()
+            };
+            let info = gtk::Label::new(Some(&format!(
+                "{} - MAC {} - {}",
+                pc.ip,
+                if mac.is_empty() { "not set" } else { &mac },
+                if pc.idle_minutes == 0 || pc.never_shutdown {
+                    "auto-shutdown off".to_string()
+                } else {
+                    format!("idle rule {} min", pc.idle_minutes)
+                }
+            )));
+            info.add_css_class("muted");
+            info.set_xalign(0.0);
+            info.set_wrap(true);
+            row.append(&info);
+
+            let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+            let idle_lbl = gtk::Label::new(Some("Idle auto-shutdown:"));
+            idle_lbl.add_css_class("muted");
+            controls.append(&idle_lbl);
+            let (choices, active) = power_idle_choices(pc.idle_minutes, pc.never_shutdown);
+            let combo = gtk::ComboBoxText::new();
+            for (label, _, _) in &choices {
+                combo.append_text(label);
+            }
+            combo.set_active(Some(active as u32));
+            let st = state.clone();
+            let choice_copy = choices.clone();
+            combo.connect_changed(move |c| {
+                let Some(i) = c.active() else { return };
+                let Some((_, mins, never)) = choice_copy.get(i as usize).cloned() else {
+                    return;
+                };
+                let same = st
+                    .borrow()
+                    .power_cfg
+                    .pcs
+                    .get(idx)
+                    .is_some_and(|p| p.idle_minutes == mins && p.never_shutdown == never);
+                if !same {
+                    start_power_idle_change(&st, idx, mins, never);
+                }
+            });
+            controls.append(&combo);
+
+            let wake = gtk::Button::with_label("Wake");
+            wake.set_sensitive(gate && !busy && pc.wake_ready());
+            wake.set_tooltip_text(Some(&format!(
+                "Send a Wake-on-LAN magic packet to {} (MAC {}). Asks first. Wake-on-LAN must be on in BIOS and the network card.",
+                pc.name,
+                if pc.wake_ready() { &mac } else { "not set" }
+            )));
+            let st = state.clone();
+            wake.connect_clicked(move |_| confirm_power_action(&st, idx, "wake"));
+            controls.append(&wake);
+
+            for (label, action, tip) in [
+                (
+                    "Shut down",
+                    "shutdown",
+                    "Ask first, check for running Buffy tasks, then shut this PC down.",
+                ),
+                (
+                    "Restart",
+                    "restart",
+                    "Ask first, check for running Buffy tasks, then restart this PC.",
+                ),
+                (
+                    "Cancel shutdown",
+                    "cancel",
+                    "Cancel a pending shutdown or restart on this PC.",
+                ),
+            ] {
+                let btn = gtk::Button::with_label(label);
+                btn.set_sensitive(gate && !busy);
+                btn.set_tooltip_text(Some(tip));
+                let st = state.clone();
+                btn.connect_clicked(move |_| {
+                    if action == "cancel" {
+                        start_power_action(&st, idx, action);
+                    } else {
+                        confirm_power_action(&st, idx, action);
+                    }
+                });
+                controls.append(&btn);
+            }
+            row.append(&controls);
+            series.append(&row);
+        }
+
+        let (task_label, task_output, task_active) = match task.as_ref() {
+            Some(t) => {
+                let exit = t
+                    .exit_code
+                    .map(|c| format!(" - exit {c}"))
+                    .unwrap_or_default();
+                (
+                    format!(
+                        "Buffy task {} on {}: {}{}",
+                        t.task_id, t.pc_name, t.status, exit
+                    ),
+                    t.output.clone(),
+                    t.status == "running" || t.status == "queued",
+                )
+            }
+            None => (
+                "No Buffy prompt sent yet.".to_string(),
+                String::new(),
+                false,
+            ),
+        };
+        let task_lbl_widget = state.borrow().power_task_label.clone();
+        task_lbl_widget.set_text(&task_label);
+        let task_view = state.borrow().power_task_view.clone();
+        task_view.buffer().set_text(&task_output);
+        let send_btn = state.borrow().power_send_btn.clone();
+        send_btn.set_sensitive(gate && !busy && !task_active);
+
+        let hist_box = state.borrow().power_history_box.clone();
+        while let Some(child) = hist_box.first_child() {
+            hist_box.remove(&child);
+        }
+        let hist_meta = state.borrow().power_history_meta.clone();
+        if history.is_empty() {
+            hist_meta.set_text("No history yet");
+            hist_box.append(&muted_label(
+                "Power, Wake-on-LAN, idle rule and Buffy prompt actions appear here.",
+            ));
+        } else {
+            hist_meta.set_text(&format!("Last {} actions", history.len()));
+            for entry in history.iter().take(8) {
+                let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+                row.add_css_class("msg-row");
+                let time = gtk::Label::new(Some(&entry.time));
+                time.add_css_class("muted");
+                time.set_valign(gtk::Align::Start);
+                let pc = gtk::Label::new(Some(&entry.pc));
+                pc.add_css_class("row-title");
+                pc.set_valign(gtk::Align::Start);
+                let action = gtk::Label::new(Some(&entry.action));
+                action.set_valign(gtk::Align::Start);
+                let badge = gtk::Label::new(Some(if entry.ok { "OK" } else { "FAIL" }));
+                badge.add_css_class("badge");
+                badge.add_css_class(if entry.ok { "b-good" } else { "b-bad" });
+                badge.set_valign(gtk::Align::Start);
+                let detail = gtk::Label::new(Some(&clip_line(&entry.detail, 150)));
+                detail.set_wrap(true);
+                detail.set_hexpand(true);
+                detail.set_xalign(0.0);
+                row.append(&time);
+                row.append(&pc);
+                row.append(&action);
+                row.append(&badge);
+                row.append(&detail);
+                hist_box.append(&row);
+            }
+        }
+    }
+
     fn render_all(state: &Rc<RefCell<State>>) {
         render_header(state);
+        render_power(state);
         render_messages(state);
         render_devices(state);
         render_local(state);
@@ -1098,6 +1420,168 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
                 "Command failed. Read the output."
             },
         );
+    }
+
+    fn on_power(state: &Rc<RefCell<State>>, desk: PowerDesk) {
+        let stale = {
+            let mut s = state.borrow_mut();
+            s.power_refreshing = false;
+            s.power_last_check = Some(Instant::now());
+            let stale = desk.gate != s.power_gate;
+            if !stale {
+                s.power_helpers = desk.helpers;
+            }
+            if let Some(new_task) = desk.task {
+                if s.power_task
+                    .as_ref()
+                    .is_some_and(|t| t.task_id == new_task.task_id)
+                {
+                    s.power_task = Some(new_task);
+                }
+            }
+            s.power_history = desk.history;
+            stale
+        };
+        render_power(state);
+        if stale {
+            tick_power(state);
+        }
+    }
+
+    fn on_power_task_started(state: &Rc<RefCell<State>>, task: PromptTask, message: String) {
+        {
+            let mut s = state.borrow_mut();
+            s.power_busy = false;
+            s.power_task = Some(task);
+            s.power_last_check = None;
+            let view = s.power_prompt_view.clone();
+            view.buffer().set_text("");
+        }
+        set_activity(state, &message);
+        render_power(state);
+        tick_power(state);
+    }
+
+    fn on_power_done(
+        state: &Rc<RefCell<State>>,
+        title: String,
+        message: String,
+        ok: bool,
+        output: String,
+    ) {
+        {
+            let mut s = state.borrow_mut();
+            s.power_busy = false;
+            s.power_last_check = None;
+        }
+        set_activity(state, &message);
+        let shown = if output.trim().is_empty() {
+            message.clone()
+        } else {
+            output
+        };
+        set_output(state, &title, &shown, ok);
+        render_power(state);
+        tick_power(state);
+    }
+
+    fn tick_power(state: &Rc<RefCell<State>>) {
+        let job = {
+            let s = state.borrow();
+            if s.power_refreshing
+                || s.power_last_check
+                    .is_some_and(|t| t.elapsed() < Duration::from_secs(2))
+            {
+                return;
+            }
+            (
+                s.power_cfg.clone(),
+                s.power_gate,
+                s.power_task.clone(),
+                s.tx.clone(),
+            )
+        };
+        let (cfg, gate, task, tx) = job;
+        {
+            let mut s = state.borrow_mut();
+            s.power_refreshing = true;
+            s.power_last_check = Some(Instant::now());
+            s.power_meta.set_text(if gate {
+                "ON - checking helpers..."
+            } else {
+                "OFF - helpers disarmed"
+            });
+        }
+        std::thread::spawn(move || {
+            let in_use = power_capture_active();
+            let mut helpers = Vec::new();
+            for pc in &cfg.pcs {
+                let request = if gate {
+                    HelperRequest::Arm {
+                        auto_minutes: pc.idle_minutes,
+                        never_shutdown: pc.never_shutdown,
+                        in_use,
+                    }
+                } else {
+                    HelperRequest::Disarm
+                };
+                let reply = power::call(
+                    pc.target(),
+                    pc.helper_port,
+                    &cfg.token,
+                    &request,
+                    Duration::from_millis(600),
+                )
+                .ok();
+                helpers.push(reply);
+            }
+            let mut task_out = task;
+            if let Some(t) = &mut task_out {
+                if t.status == "running" || t.status == "queued" {
+                    if let Ok(reply) = power::call(
+                        &t.pc_ip,
+                        t.pc_port,
+                        &cfg.token,
+                        &HelperRequest::Task {
+                            task_id: t.task_id.clone(),
+                        },
+                        Duration::from_millis(1200),
+                    ) {
+                        if reply.ok {
+                            if !reply.status.is_empty() {
+                                t.status = reply.status;
+                            }
+                            t.output = reply.output;
+                            t.exit_code = reply.exit_code;
+                        }
+                    }
+                }
+                if (t.status == "done" || t.status == "error") && !t.logged {
+                    let ok = t.status == "done";
+                    let detail = format!(
+                        "Task {} {} on {}",
+                        t.task_id,
+                        if ok { "finished" } else { "failed" },
+                        t.pc_name
+                    );
+                    let _ = append_history(
+                        &power_history_path(),
+                        &t.pc_name,
+                        "Buffy task",
+                        ok,
+                        &detail,
+                    );
+                    t.logged = true;
+                }
+            }
+            let history = load_history(&power_history_path(), 12);
+            let _ = tx.send(Msg::Power(Box::new(PowerDesk {
+                gate,
+                helpers,
+                task: task_out,
+                history,
+            })));
+        });
     }
 
     fn on_desk(
@@ -1293,17 +1777,642 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         if !current.extras {
             set_activity(
                 state,
-                "Window handoff and Transfer mode are OFF. Opening Options. Confirm there to turn them on.",
+                "Risky features are OFF. Confirm in the dialog to turn them on.",
             );
-            open_options(state);
+            confirm_enable_extras(state);
             return;
         }
         run_action_with(
             state,
             extras_args(false),
-            "Turning window handoff and extras off: only mouse and keyboard stay on...",
+            "Turning risky features off: only mouse and keyboard stay on...",
             false,
         );
+    }
+
+    /// Explicit confirmation before turning on files, window drag, clipboard,
+    /// messages and the phone page. Cancel is the default button.
+    fn confirm_enable_extras(state: &Rc<RefCell<State>>) {
+        let window = state.borrow()._window.clone();
+        let dialog = gtk::MessageDialog::new(
+            Some(&window),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning,
+            gtk::ButtonsType::None,
+            "Turn on risky features?",
+        );
+        dialog.set_title(Some("Lan Mouse - Turn on risky features"));
+        dialog.set_secondary_text(Some(
+            "This turns on drag-and-drop files, drag-and-drop windows, clipboard sync, desk messages and remote prompts, and the phone page for this session.\n\nMouse and keyboard sharing work without them. Only turn them on when you want these features.",
+        ));
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button("Turn on risky features", gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let st = state.clone();
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Accept {
+                run_action_with(
+                    &st,
+                    extras_args(true),
+                    "Turning on risky features: files, windows, clipboard, messages and phone page...",
+                    false,
+                );
+            }
+            dialog.close();
+        });
+        dialog.present();
+    }
+
+    fn start_power_gate_toggle(state: &Rc<RefCell<State>>) {
+        let (busy, gate) = {
+            let s = state.borrow();
+            (s.power_busy, s.power_gate)
+        };
+        if busy {
+            return;
+        }
+        if !gate {
+            set_activity(
+                state,
+                "Power controls are OFF. Confirm in the dialog to turn them on.",
+            );
+            confirm_power_enable(state);
+            return;
+        }
+        if let Err(e) = set_power_gate_in(&runtime_dir_path(), false, "Command Center") {
+            set_activity(state, &format!("Could not turn power controls off: {e}"));
+            return;
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.power_busy = true;
+            s.power_gate = false;
+            s.power_last_check = None;
+        }
+        render_power(state);
+        set_activity(state, "Turning power controls off and disarming helpers...");
+        let cfg = state.borrow().power_cfg.clone();
+        let tx = state.borrow().tx.clone();
+        std::thread::spawn(move || {
+            let mut notes = Vec::new();
+            for pc in &cfg.pcs {
+                match power::call(
+                    pc.target(),
+                    pc.helper_port,
+                    &cfg.token,
+                    &HelperRequest::Disarm,
+                    Duration::from_millis(600),
+                ) {
+                    Ok(r) if r.ok => notes.push(format!("{}: disarmed", pc.name)),
+                    Ok(r) => notes.push(format!("{}: {}", pc.name, r.message)),
+                    Err(e) => notes.push(format!("{}: helper offline ({e})", pc.name)),
+                }
+            }
+            let _ = append_history(
+                &power_history_path(),
+                "All PCs",
+                "Power controls OFF",
+                true,
+                "Helpers disarmed; no shutdown, restart, wake or Buffy action is armed.",
+            );
+            let _ = tx.send(Msg::PowerDone {
+                title: "Power controls".into(),
+                message: "Power controls OFF. Helpers disarmed.".into(),
+                ok: true,
+                output: notes.join("\n"),
+            });
+        });
+    }
+
+    fn confirm_power_enable(state: &Rc<RefCell<State>>) {
+        let window = state.borrow()._window.clone();
+        let dialog = gtk::MessageDialog::new(
+            Some(&window),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning,
+            gtk::ButtonsType::None,
+            "Turn on power controls?",
+        );
+        dialog.set_title(Some("Lan Mouse - Turn on power controls"));
+        dialog.set_secondary_text(Some(
+            "This turns on shutdown, restart, Wake-on-LAN, idle auto-shutdown and remote Buffy prompts for this session.\n\nEvery shutdown, restart and Wake still asks for confirmation. Before any shutdown, Command Center cancels it if a Buffy task is running. The Linux PC and PCs set to Never are never shut down automatically.\n\nPower controls turn off again on logout.",
+        ));
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button("Turn on power controls", gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let st = state.clone();
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Accept {
+                start_power_gate_on(&st);
+            }
+            dialog.close();
+        });
+        dialog.present();
+    }
+
+    fn start_power_gate_on(state: &Rc<RefCell<State>>) {
+        if let Err(e) = set_power_gate_in(&runtime_dir_path(), true, "Command Center") {
+            set_activity(state, &format!("Could not turn power controls on: {e}"));
+            return;
+        }
+        {
+            let mut s = state.borrow_mut();
+            s.power_busy = true;
+            s.power_gate = true;
+            s.power_last_check = None;
+        }
+        render_power(state);
+        set_activity(state, "Power controls ON. Arming helpers...");
+        let cfg = state.borrow().power_cfg.clone();
+        let tx = state.borrow().tx.clone();
+        std::thread::spawn(move || {
+            let in_use = power_capture_active();
+            let mut ok_count = 0usize;
+            let mut notes = Vec::new();
+            for pc in &cfg.pcs {
+                let request = HelperRequest::Arm {
+                    auto_minutes: pc.idle_minutes,
+                    never_shutdown: pc.never_shutdown,
+                    in_use,
+                };
+                match power::call(
+                    pc.target(),
+                    pc.helper_port,
+                    &cfg.token,
+                    &request,
+                    Duration::from_millis(800),
+                ) {
+                    Ok(r) if r.ok => {
+                        ok_count += 1;
+                        notes.push(format!("{}: {}", pc.name, r.message));
+                    }
+                    Ok(r) => notes.push(format!("{}: {}", pc.name, r.message)),
+                    Err(e) => notes.push(format!("{}: helper offline - {e}", pc.name)),
+                }
+            }
+            let _ = append_history(
+                &power_history_path(),
+                "All PCs",
+                "Power controls ON",
+                true,
+                &format!(
+                    "Confirmed in Command Center; {ok_count} of {} helpers armed.",
+                    cfg.pcs.len()
+                ),
+            );
+            let _ = tx.send(Msg::PowerDone {
+                title: "Power controls".into(),
+                message: format!(
+                    "Power controls ON. {ok_count} of {} helpers armed. Every shutdown, restart and Wake asks first.",
+                    cfg.pcs.len()
+                ),
+                ok: true,
+                output: notes.join("\n"),
+            });
+        });
+    }
+
+    fn start_power_idle_change(state: &Rc<RefCell<State>>, idx: usize, mins: u32, never: bool) {
+        let (cfg, gate) = {
+            let mut s = state.borrow_mut();
+            let Some(pc) = s.power_cfg.pcs.get_mut(idx) else {
+                return;
+            };
+            pc.idle_minutes = mins;
+            pc.never_shutdown = never;
+            (s.power_cfg.clone(), s.power_gate)
+        };
+        let Some(pc) = cfg.pcs.get(idx).cloned() else {
+            return;
+        };
+        let tx = state.borrow().tx.clone();
+        set_activity(state, &format!("Saving idle rule for {}...", pc.label()));
+        std::thread::spawn(move || {
+            let label = if never {
+                "Never".to_string()
+            } else if mins == 0 {
+                "Off (no auto-shutdown)".to_string()
+            } else {
+                format!("{mins} min idle")
+            };
+            let save = power::save_power_config(&config_dir_path(), &cfg);
+            let ok = save.is_ok();
+            let mut output = Vec::new();
+            if let Err(e) = save {
+                output.push(format!("Could not save power.toml: {e}"));
+            }
+            if gate {
+                let request = HelperRequest::Arm {
+                    auto_minutes: pc.idle_minutes,
+                    never_shutdown: pc.never_shutdown,
+                    in_use: power_capture_active(),
+                };
+                match power::call(
+                    pc.target(),
+                    pc.helper_port,
+                    &cfg.token,
+                    &request,
+                    Duration::from_millis(700),
+                ) {
+                    Ok(r) => output.push(format!("{}: {}", pc.name, r.message)),
+                    Err(e) => output.push(format!(
+                        "{}: helper offline ({e}); the rule applies when it is online.",
+                        pc.name
+                    )),
+                }
+            } else {
+                output.push("Power controls are OFF; the rule is saved but not armed.".into());
+            }
+            let _ = append_history(&power_history_path(), &pc.name, "Idle rule", ok, &label);
+            let message = if ok {
+                format!("Idle rule saved for {}: {label}.", pc.label())
+            } else {
+                format!("Could not save the idle rule for {}.", pc.name)
+            };
+            let _ = tx.send(Msg::PowerDone {
+                title: format!("Idle rule: {}", pc.label()),
+                message,
+                ok,
+                output: output.join("\n"),
+            });
+        });
+    }
+
+    fn confirm_power_action(state: &Rc<RefCell<State>>, idx: usize, action: &'static str) {
+        if state.borrow().power_busy {
+            return;
+        }
+        if !state.borrow().power_gate {
+            set_activity(state, "Power controls are OFF. Turn them on first.");
+            return;
+        }
+        let Some(pc) = state.borrow().power_cfg.pcs.get(idx).cloned() else {
+            return;
+        };
+        let mac = if pc.normalized_mac().is_empty() {
+            pc.mac.clone()
+        } else {
+            pc.normalized_mac()
+        };
+        let (title, secondary, accept) = match action {
+            "wake" => {
+                if !pc.wake_ready() {
+                    set_activity(state, "No MAC address is set for this PC.");
+                    return;
+                }
+                (
+                    format!("Wake {}?", pc.label()),
+                    format!(
+                        "Send a Wake-on-LAN magic packet to {} (MAC {})?\n\nWake-on-LAN must be enabled in the PC's BIOS and network card. Waking does not touch windows or running work.",
+                        pc.name, mac
+                    ),
+                    "Wake PC",
+                )
+            }
+            "shutdown" => (
+                format!("Shut down {}?", pc.label()),
+                format!(
+                    "Send a shutdown request to {} ({}).\n\nCommand Center first checks every managed PC for a running Buffy task and cancels the shutdown if any is running. You can still cancel with Cancel shutdown before the PC powers off.",
+                    pc.name, pc.alias
+                ),
+                "Shut down",
+            ),
+            "restart" => (
+                format!("Restart {}?", pc.label()),
+                format!(
+                    "Send a restart request to {} ({}).\n\nCommand Center first checks every managed PC for a running Buffy task and cancels the restart if any is running. You can still cancel with Cancel shutdown before the PC restarts.",
+                    pc.name, pc.alias
+                ),
+                "Restart",
+            ),
+            _ => return,
+        };
+        let window = state.borrow()._window.clone();
+        let dialog = gtk::MessageDialog::new(
+            Some(&window),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Warning,
+            gtk::ButtonsType::None,
+            &title,
+        );
+        dialog.set_title(Some("Lan Mouse - Confirm power action"));
+        dialog.set_secondary_text(Some(&secondary));
+        dialog.add_button("Cancel", gtk::ResponseType::Cancel);
+        dialog.add_button(accept, gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Cancel);
+        let st = state.clone();
+        dialog.connect_response(move |dialog, response| {
+            if response == gtk::ResponseType::Accept {
+                start_power_action(&st, idx, action);
+            }
+            dialog.close();
+        });
+        dialog.present();
+    }
+
+    fn start_power_action(state: &Rc<RefCell<State>>, idx: usize, action: &'static str) {
+        if state.borrow().power_busy {
+            return;
+        }
+        if !state.borrow().power_gate {
+            set_activity(state, "Power controls are OFF. Turn them on first.");
+            return;
+        }
+        let Some(pc) = state.borrow().power_cfg.pcs.get(idx).cloned() else {
+            return;
+        };
+        let cfg = state.borrow().power_cfg.clone();
+        let tx = state.borrow().tx.clone();
+        {
+            let mut s = state.borrow_mut();
+            s.power_busy = true;
+            s.power_last_check = None;
+        }
+        set_activity(
+            state,
+            match action {
+                "wake" => "Sending Wake-on-LAN...",
+                "shutdown" => "Checking for Buffy work, then shutting down...",
+                "restart" => "Checking for Buffy work, then restarting...",
+                "cancel" => "Cancelling pending shutdown...",
+                _ => "Working...",
+            },
+        );
+        render_power(state);
+        std::thread::spawn(move || {
+            let title;
+            let message;
+            let mut ok = false;
+            let output;
+            match action {
+                "wake" => {
+                    title = format!("Wake-on-LAN: {}", pc.name);
+                    match power::send_wol(&pc.mac) {
+                        Ok(()) => {
+                            ok = true;
+                            message = format!("Wake packet sent to {} ({}).", pc.name, pc.mac);
+                            output = format!(
+                                "Sent magic packet to MAC {} on the LAN broadcast.",
+                                pc.mac
+                            );
+                        }
+                        Err(e) => {
+                            message = format!("Could not wake {}: {e}", pc.name);
+                            output = message.clone();
+                        }
+                    }
+                    let _ =
+                        append_history(&power_history_path(), &pc.name, "Wake-on-LAN", ok, &output);
+                }
+                "shutdown" | "restart" => {
+                    let is_restart = action == "restart";
+                    let mode = if is_restart {
+                        ShutdownMode::Restart
+                    } else {
+                        ShutdownMode::Poweroff
+                    };
+                    let action_label = if is_restart { "Restart" } else { "Shut down" };
+                    title = format!("{action_label}: {}", pc.name);
+                    let mut blocker: Option<(String, u32)> = None;
+                    for other in &cfg.pcs {
+                        if let Ok(r) = power::call(
+                            other.target(),
+                            other.helper_port,
+                            &cfg.token,
+                            &HelperRequest::Hello,
+                            Duration::from_millis(500),
+                        ) {
+                            if r.ok && r.tasks_running > 0 {
+                                blocker = Some((other.label(), r.tasks_running));
+                                break;
+                            }
+                        }
+                    }
+                    if let Some((who, n)) = blocker {
+                        message = format!(
+                            "{action_label} cancelled: a Buffy task is still running on {who}."
+                        );
+                        output = format!(
+                            "Blocked by {n} running Buffy task(s) on {who}. Nothing was sent."
+                        );
+                        let _ = append_history(
+                            &power_history_path(),
+                            &pc.name,
+                            &format!("{action_label} (cancelled)"),
+                            false,
+                            &format!("Buffy task running on {who}"),
+                        );
+                    } else {
+                        match power::call(
+                            pc.target(),
+                            pc.helper_port,
+                            &cfg.token,
+                            &HelperRequest::Shutdown {
+                                mode,
+                                reason: "Command Center".into(),
+                            },
+                            Duration::from_millis(2000),
+                        ) {
+                            Ok(r) if r.ok => {
+                                ok = true;
+                                message = r.message.clone();
+                                output = r.message.clone();
+                            }
+                            Ok(r) => {
+                                message = if r.message.is_empty() {
+                                    format!("{action_label} refused by helper on {}.", pc.name)
+                                } else {
+                                    r.message
+                                };
+                                output = message.clone();
+                            }
+                            Err(e) => {
+                                message = format!("Could not reach helper on {}: {e}", pc.name);
+                                output = message.clone();
+                            }
+                        }
+                        let _ = append_history(
+                            &power_history_path(),
+                            &pc.name,
+                            action_label,
+                            ok,
+                            &message,
+                        );
+                    }
+                }
+                "cancel" => {
+                    title = format!("Cancel shutdown: {}", pc.name);
+                    match power::call(
+                        pc.target(),
+                        pc.helper_port,
+                        &cfg.token,
+                        &HelperRequest::Cancel,
+                        Duration::from_millis(1200),
+                    ) {
+                        Ok(r) => {
+                            ok = r.ok;
+                            message = if r.message.is_empty() {
+                                "Cancel sent.".to_string()
+                            } else {
+                                r.message
+                            };
+                            output = message.clone();
+                        }
+                        Err(e) => {
+                            message = format!("Could not reach helper on {}: {e}", pc.name);
+                            output = message.clone();
+                        }
+                    }
+                    let _ = append_history(
+                        &power_history_path(),
+                        &pc.name,
+                        "Cancel shutdown",
+                        ok,
+                        &message,
+                    );
+                }
+                _ => {
+                    title = "Power action".into();
+                    message = "Unknown power action.".into();
+                    output = message.clone();
+                }
+            }
+            let _ = tx.send(Msg::PowerDone {
+                title,
+                message,
+                ok,
+                output,
+            });
+        });
+    }
+
+    fn start_power_prompt(state: &Rc<RefCell<State>>) {
+        if state.borrow().power_busy {
+            return;
+        }
+        if !state.borrow().power_gate {
+            set_activity(state, "Power controls are OFF. Turn them on first.");
+            return;
+        }
+        if state
+            .borrow()
+            .power_task
+            .as_ref()
+            .is_some_and(|t| t.status == "running" || t.status == "queued")
+        {
+            set_activity(state, "Wait for the running Buffy task to finish.");
+            return;
+        }
+        let idx = state.borrow().power_prompt_target.active().unwrap_or(0) as usize;
+        let text = {
+            let s = state.borrow();
+            let v = s.power_prompt_view.buffer();
+            v.text(&v.start_iter(), &v.end_iter(), false).to_string()
+        };
+        let text = text.trim().to_string();
+        if text.is_empty() {
+            set_activity(state, "Type a prompt for Buffy first.");
+            return;
+        }
+        if text.len() > power::MAX_PROMPT_BYTES {
+            set_activity(state, "Prompt is too long. Keep it under 8 KB.");
+            return;
+        }
+        let Some(pc) = state.borrow().power_cfg.pcs.get(idx).cloned() else {
+            set_activity(state, "No managed PC is selected.");
+            return;
+        };
+        let cfg = state.borrow().power_cfg.clone();
+        let tx = state.borrow().tx.clone();
+        {
+            let mut s = state.borrow_mut();
+            s.power_busy = true;
+            s.power_last_check = None;
+        }
+        render_power(state);
+        set_activity(state, &format!("Sending Buffy prompt to {}...", pc.label()));
+        std::thread::spawn(move || {
+            let target = pc.target().to_string();
+            let port = pc.helper_port;
+            match power::call(
+                &target,
+                port,
+                &cfg.token,
+                &HelperRequest::Prompt {
+                    prompt: text.clone(),
+                },
+                Duration::from_millis(2500),
+            ) {
+                Ok(r) if r.ok && !r.task_id.is_empty() => {
+                    let task = PromptTask {
+                        pc_ip: target,
+                        pc_port: port,
+                        pc_name: pc.name.clone(),
+                        task_id: r.task_id,
+                        status: "running".into(),
+                        output: String::new(),
+                        exit_code: None,
+                        logged: false,
+                    };
+                    let preview: String = text.chars().take(60).collect();
+                    let aliased = if pc.alias.is_empty() {
+                        pc.name.clone()
+                    } else {
+                        format!("{} ({})", pc.name, pc.alias)
+                    };
+                    let _ = append_history(
+                        &power_history_path(),
+                        &pc.name,
+                        "Buffy prompt",
+                        true,
+                        &format!("sent to {aliased}: {preview}"),
+                    );
+                    let _ = tx.send(Msg::PowerTaskStarted {
+                        task,
+                        message: format!(
+                            "Prompt sent to {}. Waiting for Buffy output...",
+                            pc.label()
+                        ),
+                    });
+                }
+                Ok(r) => {
+                    let msg = if r.message.is_empty() {
+                        format!("Helper on {} refused the prompt.", pc.name)
+                    } else {
+                        r.message
+                    };
+                    let _ = append_history(
+                        &power_history_path(),
+                        &pc.name,
+                        "Buffy prompt",
+                        false,
+                        &msg,
+                    );
+                    let _ = tx.send(Msg::PowerDone {
+                        title: format!("Buffy prompt: {}", pc.name),
+                        message: msg.clone(),
+                        ok: false,
+                        output: msg,
+                    });
+                }
+                Err(e) => {
+                    let msg = format!("Could not reach helper on {}: {e}", pc.name);
+                    let _ = append_history(
+                        &power_history_path(),
+                        &pc.name,
+                        "Buffy prompt",
+                        false,
+                        &msg,
+                    );
+                    let _ = tx.send(Msg::PowerDone {
+                        title: format!("Buffy prompt: {}", pc.name),
+                        message: msg.clone(),
+                        ok: false,
+                        output: msg,
+                    });
+                }
+            }
+        });
     }
 
     fn open_options(state: &Rc<RefCell<State>>) {
@@ -1764,6 +2873,18 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         let lan_exe = resolve_exe("lan-mouse");
         let settings_exe = resolve_exe("lan-mouse-ui");
         let (tx, rx) = mpsc::channel::<Msg>();
+        let power_cfg = match power::load_or_create_power_config(&config_dir_path()) {
+            Ok(cfg) => cfg,
+            Err(e) => {
+                eprintln!("power config: {e}");
+                PowerConfig {
+                    token: power::generate_token(),
+                    pcs: power::default_pcs(),
+                }
+            }
+        };
+        let power_gate = power_gate_is_on_in(&runtime_dir_path());
+        let helper_token = power_cfg.token.clone();
 
         // Header: title on top, buttons wrap below so they fit in narrow windows.
         let header = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1794,7 +2915,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         ));
         let extras_btn = gtk::Button::with_label(extras_label(false));
         extras_btn.set_tooltip_text(Some(
-            "Window handoff and Transfer mode are off by default. Click while off to open Options and confirm. Click while on to turn everything off.",
+            "Risky features: drag-and-drop files, drag-and-drop windows, clipboard sync, desk messages and remote prompts, and the phone page. Off by default. Click while OFF to confirm and turn them on. Click while ON to turn them off.",
         ));
         let keys_btn = gtk::Button::with_label("Keys [Super+F1]");
         keys_btn.set_tooltip_text(Some("Open the Lan Mouse key sheet."));
@@ -1820,6 +2941,101 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         activity.add_css_class("activity");
         activity.set_xalign(0.0);
         activity.set_wrap(true);
+
+        // Power & Buffy card
+        let power_card = gtk::Box::new(gtk::Orientation::Vertical, 10);
+        power_card.add_css_class("card");
+        let power_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        power_head.append(&card_title("Power & Buffy"));
+        let power_meta = gtk::Label::new(Some("Power controls OFF"));
+        power_meta.add_css_class("muted");
+        power_meta.set_hexpand(true);
+        power_meta.set_halign(gtk::Align::End);
+        power_head.append(&power_meta);
+        let power_gate_btn = gtk::Button::with_label(power_controls_label(power_gate));
+        power_gate_btn.set_tooltip_text(Some(
+            "Risky power controls: shut down, restart, Wake-on-LAN, idle auto-shutdown and remote Buffy prompts. Off by default. Click while OFF to confirm and turn on. Click while ON to turn off.",
+        ));
+        let helper_setup_btn = gtk::Button::with_label("Copy helper command");
+        helper_setup_btn.set_tooltip_text(Some(
+            "Copy the helper command with the shared token. Run it on each managed PC (use lan-mouse.exe on Windows).",
+        ));
+        power_head.append(&power_gate_btn);
+        power_head.append(&helper_setup_btn);
+        power_card.append(&power_head);
+        power_card.append(&muted_label(
+            "Shut down, restart or wake the managed PCs, set idle auto-shutdown, and send Buffy prompts. Power controls are off by default. Every shutdown, restart and Wake asks first, and a running Buffy task cancels shutdowns. This Linux PC is never shut down automatically. Managed PCs need the Lan Mouse helper (TCP 4244).",
+        ));
+        let power_pcs_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
+        power_card.append(&power_pcs_box);
+
+        let prompt_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let power_prompt_target = gtk::ComboBoxText::new();
+        for pc in &power_cfg.pcs {
+            power_prompt_target.append_text(&pc.label());
+        }
+        if !power_cfg.pcs.is_empty() {
+            power_prompt_target.set_active(Some(0));
+        }
+        power_prompt_target.set_tooltip_text(Some("PC that runs the Buffy prompt."));
+        let power_prompt_view = gtk::TextView::new();
+        power_prompt_view.set_wrap_mode(gtk::WrapMode::WordChar);
+        power_prompt_view.add_css_class("output");
+        let prompt_scroll = gtk::ScrolledWindow::new();
+        prompt_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        prompt_scroll.set_min_content_height(64);
+        prompt_scroll.set_hexpand(true);
+        prompt_scroll.set_child(Some(&power_prompt_view));
+        prompt_scroll.add_css_class("output-frame");
+        let power_send_btn = gtk::Button::with_label("Send prompt");
+        power_send_btn.add_css_class("primary");
+        power_send_btn.set_valign(gtk::Align::Center);
+        power_send_btn.set_tooltip_text(Some(
+            "Send this prompt or task to Buffy/freebuff on the selected PC. Power controls must be ON.",
+        ));
+        prompt_row.append(&power_prompt_target);
+        prompt_row.append(&prompt_scroll);
+        prompt_row.append(&power_send_btn);
+        power_card.append(&muted_label(
+            "Send a prompt or task to Buffy/freebuff on the selected PC. Live output shows below while the task runs.",
+        ));
+        power_card.append(&prompt_row);
+        let power_task_label = gtk::Label::new(Some("No Buffy prompt sent yet."));
+        power_task_label.add_css_class("muted");
+        power_task_label.set_xalign(0.0);
+        power_task_label.set_wrap(true);
+        power_card.append(&power_task_label);
+        let power_task_view = gtk::TextView::new();
+        power_task_view.set_editable(false);
+        power_task_view.set_cursor_visible(false);
+        power_task_view.set_wrap_mode(gtk::WrapMode::WordChar);
+        power_task_view.set_monospace(true);
+        power_task_view.add_css_class("output");
+        let task_scroll = gtk::ScrolledWindow::new();
+        task_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        task_scroll.set_min_content_height(84);
+        task_scroll.set_child(Some(&power_task_view));
+        task_scroll.add_css_class("output-frame");
+        power_card.append(&task_scroll);
+
+        let hist_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let hist_title = gtk::Label::new(Some("Power & task history"));
+        hist_title.add_css_class("row-title");
+        hist_title.set_xalign(0.0);
+        let power_history_meta = gtk::Label::new(Some("No history yet"));
+        power_history_meta.add_css_class("muted");
+        power_history_meta.set_hexpand(true);
+        power_history_meta.set_halign(gtk::Align::End);
+        hist_head.append(&hist_title);
+        hist_head.append(&power_history_meta);
+        power_card.append(&hist_head);
+        let power_history_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        let history_scroll = gtk::ScrolledWindow::new();
+        history_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+        history_scroll.set_min_content_height(78);
+        history_scroll.set_child(Some(&power_history_box));
+        history_scroll.add_css_class("output-frame");
+        power_card.append(&history_scroll);
 
         // Desk messages card
         let messages_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
@@ -1962,6 +3178,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         page.set_margin_end(20);
         page.append(&header);
         page.append(&activity);
+        page.append(&power_card);
         page.append(&messages_card);
         page.append(&devices_card);
         page.append(&mid);
@@ -2017,6 +3234,24 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
             last_scan: None,
             next_refresh: Instant::now(),
             active_pid: Arc::new(Mutex::new(None)),
+            power_gate_btn: power_gate_btn.clone(),
+            power_meta,
+            power_pcs_box,
+            power_prompt_target,
+            power_prompt_view,
+            power_send_btn: power_send_btn.clone(),
+            power_task_label,
+            power_task_view,
+            power_history_box,
+            power_history_meta,
+            power_cfg,
+            power_gate,
+            power_refreshing: false,
+            power_busy: false,
+            power_last_check: None,
+            power_helpers: Vec::new(),
+            power_task: None,
+            power_history: load_history(&power_history_path(), 12),
         }));
 
         // Quick commands
@@ -2035,6 +3270,19 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         {
             let st = state.clone();
             extras_btn.connect_clicked(move |_| start_extras_toggle(&st));
+        }
+        {
+            let st = state.clone();
+            power_gate_btn.connect_clicked(move |_| start_power_gate_toggle(&st));
+        }
+        {
+            let st = state.clone();
+            power_send_btn.connect_clicked(move |_| start_power_prompt(&st));
+        }
+        {
+            let st = state.clone();
+            let cmd = format!("lan-mouse helper serve --token {helper_token}");
+            helper_setup_btn.connect_clicked(move |_| copy_clipboard(&st, &cmd, "helper command"));
         }
         {
             let st = state.clone();
@@ -2186,6 +3434,16 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
                             clear_note,
                         ),
                         Msg::CmdDone { title, ok, output } => on_cmd_done(&st, title, ok, output),
+                        Msg::Power(desk) => on_power(&st, *desk),
+                        Msg::PowerTaskStarted { task, message } => {
+                            on_power_task_started(&st, task, message)
+                        }
+                        Msg::PowerDone {
+                            title,
+                            message,
+                            ok,
+                            output,
+                        } => on_power_done(&st, title, message, ok, output),
                     }
                 }
                 glib::ControlFlow::Continue
@@ -2195,6 +3453,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
             let st = state.clone();
             glib::timeout_add_seconds_local(1, move || {
                 tick_refresh(&st);
+                tick_power(&st);
                 glib::ControlFlow::Continue
             });
         }
@@ -2202,5 +3461,6 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         render_all(&state);
         state.borrow()._window.present();
         tick_refresh(&state);
+        tick_power(&state);
     }
 }

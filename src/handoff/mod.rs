@@ -506,7 +506,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
                 targets,
                 false,
                 config.port(),
-                config.idle_shutdown_hours(),
+                config.idle_shutdown_minutes(),
             );
             #[cfg(windows)]
             return windows::watch(
@@ -514,7 +514,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
                 &config_path,
                 targets,
                 config.port(),
-                config.idle_shutdown_hours(),
+                config.idle_shutdown_minutes(),
             );
             #[allow(unreachable_code)]
             Ok(())
@@ -559,7 +559,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
                 targets,
                 false,
                 config.port(),
-                config.idle_shutdown_hours(),
+                config.idle_shutdown_minutes(),
             );
             #[cfg(windows)]
             return windows::watch(
@@ -567,7 +567,7 @@ pub fn run(args: HandoffArgs, config: &Config) -> Result<(), String> {
                 &config_path,
                 targets,
                 config.port(),
-                config.idle_shutdown_hours(),
+                config.idle_shutdown_minutes(),
             );
             #[allow(unreachable_code)]
             Ok(())

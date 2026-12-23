@@ -2,14 +2,18 @@
 
 ## Safety defaults
 
-All optional multi-PC features are off by default: clipboard sync, files,
-window handoff, messages, phone page, Transfer mode and Game mode. Old `true`
-values in `config.toml` are ignored; only Transfer mode for this session turns
-extras on. They turn on only for the current session after explicit confirmation: tap F1
-to open Options, click Transfer mode and confirm **Turn on window handoff**, or
-run `lan-mouse extras on --confirm`. Plain `extras on` and `extras toggle`
-refuse without `--confirm`; no key press, edge touch, hover or stray click can
-enable handoff. The runtime flag lives in `$XDG_RUNTIME_DIR/lan-mouse-extras`
+Clipboard sync is always on in basic mode: it starts with Lan Mouse and
+`lan-mouse start`, needs no confirmation, and old `config.toml` values such as
+`clipboard = false` are ignored. All other optional multi-PC features are off
+by default: files, window handoff, messages, phone page, Transfer mode and
+Game mode. Old `true` values in `config.toml` are ignored; only Transfer mode
+for this session turns extras on. They turn on only for the current session after explicit confirmation: tap F1
+to open Options, click Transfer mode and confirm **Turn on window handoff**, click
+**Risky features: OFF** in Command Center and confirm **Turn on risky features**
+(Cancel is the default), or run `lan-mouse extras on --confirm`. While on, the
+Command Center button reads **Risky features: ON** and turns them off. Plain
+`extras on` and `extras toggle` refuse without `--confirm`; no key press, edge
+touch, hover or stray click can enable handoff. The runtime flag lives in `$XDG_RUNTIME_DIR/lan-mouse-extras`
 and the confirmation record in `lan-mouse-extras-by` (user and source); both
 are cleared on logout, idle shutdown and `lan-mouse start`. The panel shows
 `Window handoff: ON` when on, and the log names who turned it on. A fresh
@@ -34,27 +38,35 @@ forwarded to another PC; physical F1 events are kept local (injected events
 from the other PC are ignored). Tap F1 to open the Options panel (`lan-mouse
 options`: GTK on Linux, a native message dialog on Windows). There is no hold
 gesture for Options or Transfer mode; a quick tap always works. Options
-toggles Game mode and Transfer mode (the session extras flag; changing it
-starts/stops the handoff daemon on Windows or the handoff service on Linux and
-restarts the mouse daemon so clipboard, file, message and phone sharing match),
+toggles Game mode and Transfer mode (the session extras flag for files, window
+handoff, messages and the phone page; changing it starts/stops the handoff
+daemon on Windows or the handoff service on Linux and restarts the mouse daemon
+so file, message and phone sharing match; clipboard sync is always on),
 edits the drag process JPEG quality and FPS in `handoff.toml` (clamped 20-98
 and 1-60, restarting the handoff service if it runs) and links to Advanced
 settings, the key sheet and Command Center. Holding F1 during a window drag
 marks an F1 + drag gesture: releasing F1 afterwards does not open Options, and
 the handoff watcher still sees F1 as held.
 
-When no peer answers for `idle_shutdown_hours` (default 0, disabled), the
-mouse daemon exits and the handoff watcher exits (and on Windows stops the
-mouse daemon). On SIGTERM (systemd stop or restart) the daemon runs the same
-cleanup as Ctrl+C: it drops any active capture, sends key releases and `Leave`
-to the peer, and clears the capture marker. `lan-mouse daemon` checks connected clients and incoming
-connections every 30 s; the handoff watcher checks the peer offer port and
-mouse TCP port every 30 s.
+When no peer answers for `idle_shutdown_minutes` (default 5; 0 disables it),
+the mouse daemon exits and the handoff watcher exits (and on Windows stops the
+mouse daemon). The older `idle_shutdown_hours` setting is still read when
+`idle_shutdown_minutes` is absent. On Linux, `lan-mouse-wake.timer` runs
+`lan-mouse wake` every 30 s: while the mouse service is stopped, it pings the
+configured peer PCs and starts `lan-mouse.service` when one answers, so Lan
+Mouse stays off while the other PC is off. On SIGTERM (systemd stop or restart)
+the daemon runs the same cleanup as Ctrl+C: it drops any active capture, sends
+key releases and `Leave` to the peer, and clears the capture marker.
+`lan-mouse daemon` checks connected clients and incoming connections every
+30 s; the handoff watcher checks the peer offer port and mouse TCP port every
+30 s.
 
 Window handoff requires F1 to be held while an allowed window is moved to the
 facing edge, and extras/handoff to be allowed. The sender probes the peer
-offer port before moving or hiding a window, accepts a viewer for 15 s before
-restoring, and restores after 15 s if a viewer drops. Windows does not send
+offer port before moving a window, accepts a viewer for 15 s, and restores
+after 15 s if a viewer drops. On Linux the source window is moved to a private
+headless output while handed off and returns afterwards. On Windows the source
+window now always stays visible and is only mirrored. Windows does not send
 windows from its drag watcher; only an explicit `handoff send --window|--address`
 call sends a window.
 
@@ -84,8 +96,12 @@ fixed IPs remain additional candidates. Configure a resolvable hostname and leav
 fixed IPs empty when the peer's address is dynamic. A fixed IP alone cannot
 discover its replacement.
 
-Retries continue without further input, starting at one second and doubling to
-a maximum of thirty seconds. A responding connection resets the delay.
+Retries continue without further input, starting at one second and doubling to a
+maximum of thirty seconds. A responding connection resets the delay only after
+it has stayed up for 10 seconds and answered a ping, so a flapping peer is not
+reconnected every second. A link is kept for 5 seconds without a heartbeat
+answer before it is dropped, and input control is released after 5 seconds of
+peer silence.
 `Pong(false)` means the peer's emulation is disabled, not that its transport
 should be reconnected. Input that could not be sent is not queued for replay.
 

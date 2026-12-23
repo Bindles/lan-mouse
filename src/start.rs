@@ -1,4 +1,4 @@
-//! Basic start: mouse and keyboard sharing only.
+//! Basic start: mouse, keyboard and clipboard sharing.
 //!
 //! Clears session Transfer mode, stale F1/capture/handoff markers, stops
 //! window handoff, then enables and restarts the mouse service.
@@ -30,8 +30,8 @@ pub fn run(config: &Config) -> Result<(), String> {
     }
     #[allow(unreachable_code)]
     {
-        println!("Lan Mouse started: mouse and keyboard sharing only.");
-        println!("Transfer mode and window handoff are off.");
+        println!("Lan Mouse started: mouse, keyboard and clipboard sharing.");
+        println!("Transfer mode (files, messages, phone, handoff) and window handoff are off.");
         println!("Check with: lan-mouse status");
         Ok(())
     }

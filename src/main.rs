@@ -81,6 +81,8 @@ fn run() -> Result<(), LanMouseError> {
                 Command::TestCapture(args) => run_async(capture_test::run(config, args))?,
                 Command::Cli(cli_args) => run_async(lan_mouse_cli::run(cli_args))?,
                 Command::Start => lan_mouse::start::run(&config).map_err(io::Error::other)?,
+                #[cfg(target_os = "linux")]
+                Command::Wake => lan_mouse::wake::run(&config).map_err(io::Error::other)?,
                 Command::Handoff(args) => lan_mouse::handoff::run(args, &config)
                     .map_err(|e| io::Error::other(e.to_string()))?,
                 Command::Status(args) => run_async(run_status(config, args))?,
@@ -128,6 +130,14 @@ fn run() -> Result<(), LanMouseError> {
                         .map(std::path::Path::to_path_buf)
                         .unwrap_or_else(|| std::path::PathBuf::from("."));
                     lan_mouse::phone::run(args, &dir).map_err(io::Error::other)?;
+                }
+                Command::Helper(args) => {
+                    let dir = config
+                        .config_path()
+                        .parent()
+                        .map(std::path::Path::to_path_buf)
+                        .unwrap_or_else(|| std::path::PathBuf::from("."));
+                    lan_mouse::helper::run(args, &dir).map_err(io::Error::other)?;
                 }
                 Command::InstallOn(args) => lan_mouse::install::run_install(&config, args, false)
                     .map_err(io::Error::other)?,
@@ -254,7 +264,9 @@ async fn run_service(config: Config) -> Result<(), ServiceError> {
             lan_mouse::phone::spawn_server(dir, false);
         }
     } else {
-        log::info!("Window handoff: OFF. Only mouse and keyboard sharing run");
+        log::info!(
+            "Window handoff: OFF. Mouse, keyboard and clipboard sharing run; files, messages and phone page are off"
+        );
     }
     log::info!("using config: {config_path:?}");
     log::info!("Press {release_bind:?} to release the mouse");

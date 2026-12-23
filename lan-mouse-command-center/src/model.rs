@@ -6,7 +6,11 @@
 //! lives here, so the merge rules have plain unit tests.
 
 use std::collections::HashSet;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::time::{SystemTime, UNIX_EPOCH};
 
+use lan_mouse_center::power::{HelperReply, PowerPc};
 use lan_mouse_center::{CenterReport, format_bytes};
 use serde::Deserialize;
 
@@ -768,7 +772,11 @@ pub fn game_mode_args(on: bool) -> Vec<String> {
 }
 
 pub fn extras_label(on: bool) -> &'static str {
-    if on { "Transfer: ON" } else { "Transfer: OFF" }
+    if on {
+        "Risky features: ON"
+    } else {
+        "Risky features: OFF"
+    }
 }
 
 pub fn extras_args(on: bool) -> Vec<String> {
@@ -865,6 +873,296 @@ pub fn action_output(output: &str, ok: bool) -> String {
     } else {
         text.to_string()
     }
+}
+
+/// Session flag for the Command Center power/Buffy risky gate. It is off by
+/// default and disappears on logout.
+pub const POWER_GATE_FILE: &str = "lan-mouse-power-gate";
+/// Written only on a confirmed turn-on: "<user> via <source> at <time>".
+pub const POWER_GATE_BY_FILE: &str = "lan-mouse-power-gate-by";
+const HISTORY_LIMIT: usize = 200;
+
+pub fn power_controls_label(on: bool) -> &'static str {
+    if on {
+        "Power controls: ON"
+    } else {
+        "Power controls: OFF"
+    }
+}
+
+pub fn actor() -> String {
+    ["USER", "LOGNAME", "USERNAME"]
+        .iter()
+        .find_map(|key| {
+            std::env::var(key)
+                .ok()
+                .map(|value| value.trim().to_string())
+                .filter(|value| !value.is_empty())
+        })
+        .unwrap_or_else(|| "unknown user".to_string())
+}
+
+pub fn now_epoch() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+/// Local date and time `YYYY-MM-DD HH:MM:SS` for the history log.
+#[cfg(target_os = "linux")]
+pub fn format_time_local(epoch: u64) -> String {
+    let t = epoch as libc::time_t;
+    let mut tm: libc::tm = unsafe { std::mem::zeroed() };
+    let ok = unsafe { !libc::localtime_r(&t, &mut tm).is_null() };
+    if ok {
+        format!(
+            "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+            tm.tm_year + 1900,
+            tm.tm_mon + 1,
+            tm.tm_mday,
+            tm.tm_hour,
+            tm.tm_min,
+            tm.tm_sec
+        )
+    } else {
+        format!("epoch {epoch}")
+    }
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn format_time_local(epoch: u64) -> String {
+    format!("epoch {epoch}")
+}
+
+pub fn now_label() -> String {
+    format_time_local(now_epoch())
+}
+
+pub fn config_dir_path() -> PathBuf {
+    let base = std::env::var_os("XDG_CONFIG_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".config")))
+        .unwrap_or_else(|| PathBuf::from(".config"));
+    base.join("lan-mouse")
+}
+
+pub fn runtime_dir_path() -> PathBuf {
+    std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+pub fn data_dir_path() -> PathBuf {
+    let base = std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .or_else(|| std::env::var_os("HOME").map(|h| PathBuf::from(h).join(".local/share")))
+        .unwrap_or_else(|| PathBuf::from(".local/share"));
+    base.join("lan-mouse")
+}
+
+pub fn power_history_path() -> PathBuf {
+    data_dir_path().join("power-history.tsv")
+}
+
+/// True only when the user confirmed turning power controls on for this session.
+pub fn power_gate_is_on_in(runtime_dir: &Path) -> bool {
+    let on = fs::read_to_string(runtime_dir.join(POWER_GATE_FILE))
+        .map(|s| s.trim() == "1")
+        .unwrap_or(false);
+    let by = fs::read_to_string(runtime_dir.join(POWER_GATE_BY_FILE))
+        .map(|s| !s.trim().is_empty())
+        .unwrap_or(false);
+    on && by
+}
+
+pub fn set_power_gate_in(runtime_dir: &Path, on: bool, source: &str) -> Result<(), String> {
+    fs::create_dir_all(runtime_dir).map_err(|e| format!("runtime dir: {e}"))?;
+    if on {
+        let by = format!("{} via {} at {}", actor(), source, now_label());
+        fs::write(runtime_dir.join(POWER_GATE_FILE), "1")
+            .map_err(|e| format!("power gate: {e}"))?;
+        fs::write(runtime_dir.join(POWER_GATE_BY_FILE), by)
+            .map_err(|e| format!("power gate record: {e}"))?;
+    } else {
+        let _ = fs::remove_file(runtime_dir.join(POWER_GATE_FILE));
+        let _ = fs::remove_file(runtime_dir.join(POWER_GATE_BY_FILE));
+    }
+    Ok(())
+}
+
+/// One line from the Command Center power/task history.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct HistoryEntry {
+    pub time: String,
+    pub pc: String,
+    pub action: String,
+    pub ok: bool,
+    pub detail: String,
+}
+
+pub fn clean_field(text: &str, max: usize) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect::<String>()
+        .trim()
+        .chars()
+        .take(max)
+        .collect()
+}
+
+pub fn parse_history(text: &str) -> Vec<HistoryEntry> {
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(5, '\t');
+            let time = parts.next()?.trim().to_string();
+            let pc = parts.next().unwrap_or("").to_string();
+            let action = parts.next()?.trim().to_string();
+            let ok = parts.next()? == "ok";
+            let detail = parts.next().unwrap_or("").to_string();
+            if time.is_empty() || action.is_empty() {
+                return None;
+            }
+            Some(HistoryEntry {
+                time,
+                pc,
+                action,
+                ok,
+                detail,
+            })
+        })
+        .collect()
+}
+
+/// Newest first, up to `limit` entries.
+pub fn load_history(path: &Path, limit: usize) -> Vec<HistoryEntry> {
+    let text = fs::read_to_string(path).unwrap_or_default();
+    let mut entries = parse_history(&text);
+    entries.reverse();
+    entries.truncate(limit);
+    entries
+}
+
+fn write_private(path: &Path, text: &str) -> Result<(), String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| format!("history dir: {e}"))?;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::Write;
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let mut file = fs::OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|e| format!("history: {e}"))?;
+        file.write_all(text.as_bytes())
+            .map_err(|e| format!("history: {e}"))?;
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(0o600));
+        Ok(())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        fs::write(path, text).map_err(|e| format!("history: {e}"))
+    }
+}
+
+/// Append one event and keep the newest 200 lines.
+pub fn append_history(
+    path: &Path,
+    pc: &str,
+    action: &str,
+    ok: bool,
+    detail: &str,
+) -> Result<(), String> {
+    let existing = fs::read_to_string(path).unwrap_or_default();
+    let mut lines: Vec<String> = existing.lines().map(str::to_string).collect();
+    lines.push(format!(
+        "{}\t{}\t{}\t{}\t{}",
+        now_label(),
+        clean_field(pc, 60),
+        clean_field(action, 40),
+        if ok { "ok" } else { "fail" },
+        clean_field(detail, 240)
+    ));
+    if lines.len() > HISTORY_LIMIT {
+        lines.drain(0..lines.len() - HISTORY_LIMIT);
+    }
+    let mut text = lines.join("\n");
+    text.push('\n');
+    write_private(path, &text)
+}
+
+/// Short status line and tone for one managed PC row.
+pub fn helper_status_text(pc: &PowerPc, helper: Option<&HelperReply>) -> (String, Tone) {
+    let Some(r) = helper else {
+        return (
+            "Helper offline - run `lan-mouse helper serve` on this PC".into(),
+            Tone::Muted,
+        );
+    };
+    if !r.ok {
+        return (format!("Helper refused: {}", r.message), Tone::Bad);
+    }
+    if let Some(pending) = &r.pending {
+        let what = if pending == "auto" {
+            "Idle shutdown"
+        } else {
+            "Shutdown"
+        };
+        return (
+            format!(
+                "{what} pending - {}s left - Cancel to stop",
+                r.pending_secs.unwrap_or(0)
+            ),
+            Tone::Warn,
+        );
+    }
+    if r.tasks_running > 0 {
+        return (
+            format!("Online - Buffy task running ({})", r.tasks_running),
+            Tone::Info,
+        );
+    }
+    let idle = r
+        .idle_secs
+        .map(|s| {
+            if s >= 3600 {
+                format!("idle {}h", s / 3600)
+            } else if s >= 60 {
+                format!("idle {}m", s / 60)
+            } else {
+                format!("idle {s}s")
+            }
+        })
+        .unwrap_or_else(|| "idle unknown".into());
+    let auto = if r.never_shutdown {
+        "never auto".to_string()
+    } else if r.auto_minutes == 0 {
+        "auto off".to_string()
+    } else {
+        format!("auto {} min", r.auto_minutes)
+    };
+    let armed = if r.armed {
+        auto
+    } else {
+        format!("not armed ({auto})")
+    };
+    let mut text = format!("Online - {idle} - {armed}");
+    if r.in_use {
+        text.push_str(" - in use");
+    }
+    if !r.name.trim().is_empty() {
+        text.push_str(&format!(" - {}", r.name.trim()));
+    }
+    let tone = if pc.never_shutdown || pc.idle_minutes == 0 {
+        Tone::Info
+    } else {
+        Tone::Good
+    };
+    (text, tone)
 }
 
 #[cfg(test)]
@@ -1040,8 +1338,8 @@ mod tests {
         assert_eq!(game_mode_label(true), "Lock mouse: ON");
         assert_eq!(game_mode_args(true), vec!["game", "on", "--json"]);
         assert_eq!(game_mode_args(false), vec!["game", "off", "--json"]);
-        assert_eq!(extras_label(false), "Transfer: OFF");
-        assert_eq!(extras_label(true), "Transfer: ON");
+        assert_eq!(extras_label(false), "Risky features: OFF");
+        assert_eq!(extras_label(true), "Risky features: ON");
         assert_eq!(
             extras_args(true),
             vec![
@@ -1173,5 +1471,121 @@ mod tests {
         );
         assert_eq!(short_vendor("Apple, Inc."), "Apple");
         assert_eq!(short_vendor("ASUSTek COMPUTER INC."), "ASUSTek Computer");
+    }
+
+    #[test]
+    fn power_controls_label_and_gate_default_off() {
+        assert_eq!(power_controls_label(false), "Power controls: OFF");
+        assert_eq!(power_controls_label(true), "Power controls: ON");
+        let dir = std::env::temp_dir().join(format!(
+            "lan-mouse-gate-test-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        assert!(!power_gate_is_on_in(&dir));
+        set_power_gate_on_test(&dir);
+        assert!(power_gate_is_on_in(&dir));
+        let by = fs::read_to_string(dir.join(POWER_GATE_BY_FILE)).unwrap();
+        assert!(by.contains("via Command Center"));
+        set_power_gate_in(&dir, false, "Command Center").unwrap();
+        assert!(!power_gate_is_on_in(&dir));
+        assert!(!dir.join(POWER_GATE_FILE).exists());
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    fn set_power_gate_on_test(dir: &Path) {
+        set_power_gate_in(dir, true, "Command Center").unwrap();
+    }
+
+    #[test]
+    fn history_roundtrips_sanitizes_and_returns_newest_first() {
+        let dir = std::env::temp_dir().join(format!(
+            "lan-mouse-history-test-{}-{}",
+            std::process::id(),
+            now_epoch()
+        ));
+        let path = dir.join("power-history.tsv");
+        let _ = fs::remove_dir_all(&dir);
+        append_history(&path, "ASUS-TUF-Z790", "Wake-on-LAN", true, "packet sent").unwrap();
+        append_history(
+            &path,
+            "ASUS-TUF-Z790",
+            "Shut down",
+            false,
+            "cancelled:\tBuffy\nstill running",
+        )
+        .unwrap();
+        let all = load_history(&path, 10);
+        assert_eq!(all.len(), 2);
+        assert_eq!(all[0].action, "Shut down");
+        assert!(!all[0].ok);
+        assert_eq!(all[0].detail, "cancelled: Buffy still running");
+        assert_eq!(all[1].action, "Wake-on-LAN");
+        assert!(all[1].ok);
+        let one = load_history(&path, 1);
+        assert_eq!(one.len(), 1);
+        assert_eq!(one[0].action, "Shut down");
+        let parsed = parse_history("bad\n10:00\tPC\tPrompt\tok\thi\n");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].time, "10:00");
+        assert_eq!(parsed[0].pc, "PC");
+        assert_eq!(parsed[0].detail, "hi");
+        #[cfg(target_os = "linux")]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = fs::metadata(&path).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode, 0o600);
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn helper_status_explains_offline_pending_tasks_and_rules() {
+        let pc = PowerPc {
+            name: "ASUS".into(),
+            never_shutdown: false,
+            idle_minutes: 5,
+            ..PowerPc::default()
+        };
+        let (offline, tone) = helper_status_text(&pc, None);
+        assert!(offline.contains("Helper offline"));
+        assert_eq!(tone, Tone::Muted);
+        let refused = HelperReply {
+            message: "Wrong token".into(),
+            ..HelperReply::default()
+        };
+        assert_eq!(helper_status_text(&pc, Some(&refused)).1, Tone::Bad);
+        let online = HelperReply {
+            ok: true,
+            name: "ASUS".into(),
+            idle_secs: Some(125),
+            armed: true,
+            auto_minutes: 5,
+            ..HelperReply::default()
+        };
+        let (text, tone) = helper_status_text(&pc, Some(&online));
+        assert!(text.contains("idle 2m"));
+        assert!(text.contains("auto 5 min"));
+        assert!(text.contains("ASUS"));
+        assert_eq!(tone, Tone::Good);
+        let pending = HelperReply {
+            ok: true,
+            pending: Some("auto".into()),
+            pending_secs: Some(20),
+            ..online.clone()
+        };
+        let (text, tone) = helper_status_text(&pc, Some(&pending));
+        assert!(text.contains("Idle shutdown pending"));
+        assert!(text.contains("20s"));
+        assert_eq!(tone, Tone::Warn);
+        let running = HelperReply {
+            ok: true,
+            tasks_running: 1,
+            ..online
+        };
+        let (text, tone) = helper_status_text(&pc, Some(&running));
+        assert!(text.contains("Buffy task running"));
+        assert_eq!(tone, Tone::Info);
     }
 }

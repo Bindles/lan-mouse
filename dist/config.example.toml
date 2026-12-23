@@ -5,12 +5,13 @@
 # Listen port (UDP for input, TCP for clipboard and files).
 port = 4242
 
-# Every optional feature below is off by default. Old true values are ignored:
-# only confirmed Transfer mode (Options F1 dialog, or `lan-mouse extras on
-# --confirm`) turns clipboard sync, file transfer, window handoff, messages and
-# the phone page on for the current session. `lan-mouse start` clears it off.
+# Clipboard sync is always on in basic mode. Old false values are ignored.
 # Share clipboard text, rich text and images with connected devices.
-clipboard = false
+clipboard = true
+# Every other optional feature below is off by default. Old true values are ignored:
+# only confirmed Transfer mode (Options F1 dialog, or `lan-mouse extras on
+# --confirm`) turns file transfer, window handoff, messages and the phone page
+# on for the current session. `lan-mouse start` clears it off.
 # Copy files on one machine (Ctrl+C in file manager) and paste on the other.
 file_transfer = false
 
@@ -23,10 +24,10 @@ messages = false
 # Phone page web server on LAN port 8787 (default: false).
 phone = false
 
-# Shut Lan Mouse off by itself after this many hours with no peer
-# (default: 0 = never). Linux starts mouse sharing at login;
-# Windows starts only when you click Start Lan Mouse or run `lan-mouse start`.
-idle_shutdown_hours = 0
+# Shut Lan Mouse off by itself after this many minutes with no peer
+# (default: 5; 0 = never). On Linux the wake timer starts it again when a
+# paired PC answers ping. The old idle_shutdown_hours setting still works.
+idle_shutdown_minutes = 5
 
 # Largest total copied file size sent automatically, in MiB.
 file_auto_limit_mb = 2048

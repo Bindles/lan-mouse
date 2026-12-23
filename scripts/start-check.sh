@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
-# Prove on this PC that Lan Mouse starts clean (basic mouse and keyboard only)
-# and connects to the other PC.
+# Prove on this PC that Lan Mouse starts clean (basic mouse, keyboard and
+# clipboard only) and connects to the other PC.
 #
 # Runs the real installed `lan-mouse start` and checks the user service,
 # connection, handoff-off state and idle capture marker.
@@ -42,8 +42,8 @@ checks = [
     d.get("extras") is False,
     d.get("game_mode") is False,
     d.get("handoff", {}).get("active") is False,
-    d.get("transfer", {}).get("enabled") is False,
-    d.get("transfer", {}).get("clipboard") is False,
+    d.get("transfer", {}).get("enabled") is True,
+    d.get("transfer", {}).get("clipboard") is True,
     d.get("transfer", {}).get("files") is False,
 ]
 sys.exit(0 if all(checks) else 1)
@@ -105,7 +105,7 @@ while [ "$SECONDS" -lt "$deadline" ]; do
 done
 if [ "$connected" -eq 1 ]; then
   peer="$("$lm" status --json 2>/dev/null | python3 -c 'import json,sys; d=json.load(sys.stdin); ps=d.get("peers") or []; p=next((x for x in ps if x.get("connected")), None) or d.get("peer") or {}; print("{} on {} edge".format(p.get("name") or p.get("ip") or "peer", p.get("edge") or "?"))' 2>/dev/null || true)"
-  ok "connected to ${peer:-peer}; basic mode only (no handoff/Transfer mode/game mode)"
+  ok "connected to ${peer:-peer}; basic mode with clipboard (no handoff/Transfer mode/game mode)"
 else
   bad "not connected in basic mode within 20 s"
   "$lm" status || true
@@ -125,10 +125,17 @@ else
   bad "UDP 4242 is not listening"
 fi
 
-if ss -ltn 2>/dev/null | grep -q ':4242 '; then
-  bad "TCP 4242 share link is listening (clipboard/files should be off)"
+if printf '%s\n' "$human" | grep -q 'Clipboard: on'; then
+  ok "status shows Clipboard: on"
 else
-  ok "TCP 4242 share link is stopped (clipboard/files off)"
+  bad "status does not show Clipboard: on"
+  printf '%s\n' "$human"
+fi
+
+if ss -ltn 2>/dev/null | grep -q ':4242 '; then
+  ok "TCP 4242 clipboard share link is listening"
+else
+  bad "TCP 4242 clipboard share link is not listening"
 fi
 if ss -ltn 2>/dev/null | grep -q ':8787 '; then
   bad "phone page port 8787 is listening"
@@ -166,13 +173,20 @@ if [ ! -e "$runtime/lan-mouse-extras-by" ]; then
 else
   bad "window handoff confirmation record still exists after start"
 fi
-for f in lan-mouse-left lan-mouse-drop; do
-  if [ ! -e "$runtime/$f" ]; then
-    ok "no stale $f marker"
-  else
-    bad "stale $f marker exists"
-  fi
-done
+left_value=""
+if [ -e "$runtime/lan-mouse-left" ]; then
+  left_value="$(tr -d '[:space:]' < "$runtime/lan-mouse-left" 2>/dev/null || true)"
+fi
+if [ ! -e "$runtime/lan-mouse-left" ] || [ "$left_value" = "0" ]; then
+  ok "no stuck left-button marker"
+else
+  bad "stale lan-mouse-left marker exists (value: ${left_value:-empty})"
+fi
+if [ ! -e "$runtime/lan-mouse-drop" ]; then
+  ok "no stale lan-mouse-drop marker"
+else
+  bad "stale lan-mouse-drop marker exists"
+fi
 
 echo
 if [ "$fail" -eq 0 ]; then

@@ -6,6 +6,8 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod power;
+
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]
 pub struct CenterReport {
     pub host: String,
