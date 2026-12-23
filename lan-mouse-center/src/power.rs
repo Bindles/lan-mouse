@@ -84,6 +84,84 @@ impl PowerPc {
     pub fn wake_ready(&self) -> bool {
         parse_mac(&self.mac).is_some()
     }
+
+    /// Build a managed PC entry from one discovered LAN device.
+    pub fn from_discovered(dev: &crate::lan_scan::DiscoveredPc) -> Self {
+        let host = dev.hostname.trim();
+        let ip = dev.ip.trim();
+        let mac = parse_mac(&dev.mac)
+            .map(|octets| format_mac(&octets))
+            .unwrap_or_default();
+        Self {
+            name: if host.is_empty() {
+                ip.to_string()
+            } else {
+                host.to_string()
+            },
+            alias: String::new(),
+            ip: ip.to_string(),
+            mac,
+            idle_minutes: 5,
+            never_shutdown: false,
+            helper_port: DEFAULT_HELPER_PORT,
+        }
+    }
+}
+
+/// True when a discovered device is already in the managed Power list.
+pub fn is_managed(cfg: &PowerConfig, dev: &crate::lan_scan::DiscoveredPc) -> bool {
+    let ip = dev.ip.trim();
+    let mac = parse_mac(&dev.mac).map(|octets| format_mac(&octets));
+    cfg.pcs.iter().any(|pc| {
+        (!ip.is_empty() && pc.ip.trim() == ip)
+            || mac
+                .as_deref()
+                .is_some_and(|wanted| pc.normalized_mac() == wanted)
+    })
+}
+
+/// Add one discovered PC to the managed list. Does not save and never adds
+/// anything by itself; the caller saves the config after an explicit action.
+pub fn add_discovered_pc(
+    cfg: &mut PowerConfig,
+    dev: &crate::lan_scan::DiscoveredPc,
+) -> Result<PowerPc, String> {
+    if dev.ip.trim().is_empty() {
+        return Err("The discovered PC has no IP address.".into());
+    }
+    if is_managed(cfg, dev) {
+        return Err("This PC is already in the Power list.".into());
+    }
+    let pc = PowerPc::from_discovered(dev);
+    cfg.pcs.push(pc.clone());
+    Ok(pc)
+}
+
+/// Add one discovered PC and save `power.toml`. On a save error the managed
+/// list in memory is left unchanged.
+pub fn add_discovered_and_save(
+    config_dir: &Path,
+    cfg: &mut PowerConfig,
+    dev: &crate::lan_scan::DiscoveredPc,
+) -> Result<PowerPc, String> {
+    let pc = add_discovered_pc(cfg, dev)?;
+    if let Err(e) = save_power_config(config_dir, cfg) {
+        cfg.pcs.retain(|item| item != &pc);
+        return Err(e);
+    }
+    Ok(pc)
+}
+
+/// Guard before a Wake request: Power controls must be ON and the PC must
+/// have a valid MAC address. Sending still needs the confirmation dialog.
+pub fn wake_allowed(gate_on: bool, pc: &PowerPc) -> Result<(), String> {
+    if !gate_on {
+        return Err("Power controls are OFF. Turn them on first.".into());
+    }
+    if !pc.wake_ready() {
+        return Err("No MAC address is set for this PC.".into());
+    }
+    Ok(())
 }
 
 /// The two PCs Nick asked for first: the ASUS Windows PC (`buffy-0`) and the
@@ -665,5 +743,112 @@ mod tests {
         save_helper_config(&dir, &helper).unwrap();
         assert_eq!(load_or_create_helper_config(&dir).unwrap(), helper);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn discovered_pc_adds_once_and_saves_to_power_toml() {
+        use crate::lan_scan::DiscoveredPc;
+
+        let dir = std::env::temp_dir().join(format!(
+            "lan-mouse-power-add-test-{}-{}",
+            std::process::id(),
+            generate_token()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let mut cfg = load_or_create_power_config(&dir).unwrap();
+        let before = cfg.clone();
+        assert_eq!(before.pcs, default_pcs());
+
+        let dev = DiscoveredPc {
+            ip: "10.0.0.50".into(),
+            mac: "AA-BB-CC-DD-EE-01".into(),
+            hostname: "DEN-PC".into(),
+        };
+        assert!(!is_managed(&cfg, &dev));
+        let pc = add_discovered_and_save(&dir, &mut cfg, &dev).unwrap();
+        assert_eq!(pc.name, "DEN-PC");
+        assert_eq!(pc.ip, "10.0.0.50");
+        assert_eq!(pc.mac, "aa:bb:cc:dd:ee:01");
+        assert_eq!(pc.idle_minutes, 5);
+        assert!(!pc.never_shutdown);
+        assert!(pc.wake_ready());
+        assert!(is_managed(&cfg, &dev));
+
+        let reloaded = load_or_create_power_config(&dir).unwrap();
+        assert_eq!(reloaded.pcs.len(), before.pcs.len() + 1);
+        assert_eq!(reloaded.token, before.token);
+        assert_eq!(reloaded.pcs.last(), Some(&pc));
+        assert_eq!(&reloaded.pcs[..before.pcs.len()], &before.pcs[..]);
+
+        // Adding the same device again is refused and changes nothing.
+        let err = add_discovered_and_save(&dir, &mut cfg, &dev).unwrap_err();
+        assert!(err.contains("already"));
+        assert_eq!(cfg.pcs.len(), reloaded.pcs.len());
+
+        // A device without a MAC can be added and stays clearly not wake-ready.
+        let no_mac = DiscoveredPc {
+            ip: "10.0.0.77".into(),
+            mac: String::new(),
+            hostname: String::new(),
+        };
+        let pc = add_discovered_and_save(&dir, &mut cfg, &no_mac).unwrap();
+        assert_eq!(pc.name, "10.0.0.77");
+        assert_eq!(pc.mac, "");
+        assert!(!pc.wake_ready());
+        let reloaded = load_or_create_power_config(&dir).unwrap();
+        assert_eq!(reloaded.pcs.len(), before.pcs.len() + 2);
+        assert!(!reloaded.pcs.last().unwrap().wake_ready());
+
+        // Existing managed PCs match a discovered device by IP or by MAC.
+        let asus = DiscoveredPc {
+            ip: "10.0.0.184".into(),
+            mac: String::new(),
+            hostname: String::new(),
+        };
+        assert!(is_managed(&reloaded, &asus));
+        let by_mac = DiscoveredPc {
+            ip: "10.0.0.200".into(),
+            mac: "60:cf:84:a9:fa:a0".into(),
+            hostname: String::new(),
+        };
+        assert!(is_managed(&reloaded, &by_mac));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loading_power_config_never_auto_adds_discovered_devices() {
+        let dir = std::env::temp_dir().join(format!(
+            "lan-mouse-power-no-auto-add-{}-{}",
+            std::process::id(),
+            generate_token()
+        ));
+        let _ = fs::remove_dir_all(&dir);
+        let first = load_or_create_power_config(&dir).unwrap();
+        let second = load_or_create_power_config(&dir).unwrap();
+        assert_eq!(first, second);
+        assert_eq!(second.pcs, default_pcs());
+        assert_eq!(second.pcs.len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn wake_requires_gate_on_and_known_mac() {
+        let ready = PowerPc {
+            name: "ASUS".into(),
+            mac: "60:cf:84:a9:fa:a0".into(),
+            ..PowerPc::default()
+        };
+        let err = wake_allowed(false, &ready).unwrap_err();
+        assert!(err.contains("OFF"));
+        assert!(wake_allowed(true, &ready).is_ok());
+
+        let missing = PowerPc {
+            name: "New".into(),
+            ip: "10.0.0.77".into(),
+            ..PowerPc::default()
+        };
+        let err = wake_allowed(true, &missing).unwrap_err();
+        assert!(err.contains("MAC"));
+        assert!(wake_allowed(false, &missing).is_err());
     }
 }

@@ -6,6 +6,7 @@
 
 use serde::{Deserialize, Serialize};
 
+pub mod lan_scan;
 pub mod power;
 
 #[derive(Serialize, Deserialize, Clone, Debug, Default, PartialEq)]

@@ -391,6 +391,12 @@ Tap **F1** to open **Options**. The **Game mode** switch locks the mouse and key
 
 <img src="dist/screenshot-options-linux.png" alt="Lan Mouse Options panel with Game mode and Transfer mode switches" width="560">
 
+### Command Center Power panel and Wake-on-LAN
+
+The **Power & Buffy** card in **Lan Mouse Command Center** lists the managed PCs from `~/.config/lan-mouse/power.toml` and shows PCs found on your LAN. **Power controls** start **OFF** on every login. Turning them on needs the confirmation dialog, and every shut down, restart and **Wake** still asks for confirmation. Before a shutdown, Command Center cancels it if a Buffy task is running. Wake-on-LAN sends a magic packet to the PC's MAC address on the LAN broadcast (ports 9 and 7); Wake-on-LAN must be on in that PC's BIOS and network card.
+
+The **Discovered PCs on this LAN** list scans when the Command Center opens. It reads the local ARP table first and runs a short UDP sweep plus subnet broadcast only when the ARP table has no PCs. Loopback, this PC and PCs on another subnet are skipped. Each row shows the host name when known, the IP address, the MAC address, and plain words: **Can be woken: MAC address found.** or **Cannot be woken: no MAC address found.** Select **Scan LAN** to scan again or **Cancel scan** to stop a scan. A scan does not add or wake anything. Select **Add to Power list** on one row to add that PC to `power.toml`; nothing is added automatically. Power controls stay OFF, and every Wake still asks first.
+
 ## Usage
 <details>
     <summary>Gtk Frontend</summary>

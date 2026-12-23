@@ -30,12 +30,17 @@ mod linux_ui {
         path::PathBuf,
         process::{Command, Stdio},
         rc::Rc,
-        sync::{Arc, Mutex, mpsc},
+        sync::{
+            Arc, Mutex,
+            atomic::{AtomicBool, Ordering},
+            mpsc,
+        },
         time::{Duration, Instant},
     };
 
     use gtk::prelude::*;
     use gtk::{gdk, glib};
+    use lan_mouse_center::lan_scan::{self, DiscoveredPc, ScanOutcome};
     use lan_mouse_center::power::{self, HelperReply, HelperRequest, PowerConfig, ShutdownMode};
     use lan_mouse_center::{CenterReport, format_bytes, format_duration};
 
@@ -125,6 +130,13 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
     enum Msg {
         Desk(Box<DeskMsg>),
         Power(Box<PowerDesk>),
+        PowerScan(Box<ScanOutcome>),
+        PowerAdded {
+            cfg: Option<PowerConfig>,
+            message: String,
+            ok: bool,
+            output: String,
+        },
         PowerTaskStarted {
             task: PromptTask,
             message: String,
@@ -201,6 +213,13 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         power_helpers: Vec<Option<HelperReply>>,
         power_task: Option<PromptTask>,
         power_history: Vec<HistoryEntry>,
+        power_scan_btn: gtk::Button,
+        power_scan_meta: gtk::Label,
+        power_discovered_box: gtk::Box,
+        power_discovered: Vec<DiscoveredPc>,
+        power_scanning: bool,
+        power_scan_meta_text: String,
+        power_scan_cancel: Arc<AtomicBool>,
     }
 
     pub fn run() {
@@ -1127,7 +1146,18 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
     }
 
     fn render_power(state: &Rc<RefCell<State>>) {
-        let (gate, cfg, helpers, task, history, busy, last_check) = {
+        let (
+            gate,
+            cfg,
+            helpers,
+            task,
+            history,
+            busy,
+            last_check,
+            discovered,
+            scanning,
+            scan_meta_text,
+        ) = {
             let s = state.borrow();
             (
                 s.power_gate,
@@ -1137,8 +1167,15 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
                 s.power_history.clone(),
                 s.power_busy,
                 s.power_last_check,
+                s.power_discovered.clone(),
+                s.power_scanning,
+                s.power_scan_meta_text.clone(),
             )
         };
+        let scan_btn = state.borrow().power_scan_btn.clone();
+        scan_btn.set_label(if scanning { "Cancel scan" } else { "Scan LAN" });
+        let scan_meta = state.borrow().power_scan_meta.clone();
+        scan_meta.set_text(&scan_meta_text);
         let gate_btn = state.borrow().power_gate_btn.clone();
         gate_btn.set_label(power_controls_label(gate));
         if gate {
@@ -1289,6 +1326,80 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
             series.append(&row);
         }
 
+        let discovered_box = state.borrow().power_discovered_box.clone();
+        while let Some(child) = discovered_box.first_child() {
+            discovered_box.remove(&child);
+        }
+        if discovered.is_empty() && !scanning {
+            discovered_box.append(&muted_label(
+                "No PCs found on this LAN yet. Select Scan LAN to look again.",
+            ));
+        }
+        for dev in &discovered {
+            let managed = power::is_managed(&cfg, dev);
+            let managed_pc = cfg.pcs.iter().find(|pc| {
+                pc.ip.trim() == dev.ip || (!dev.mac.is_empty() && pc.normalized_mac() == dev.mac)
+            });
+            let display_name = if dev.hostname.trim().is_empty() {
+                managed_pc
+                    .map(|pc| pc.label())
+                    .unwrap_or_else(|| dev.display_name())
+            } else {
+                dev.display_name()
+            };
+            let row = gtk::Box::new(gtk::Orientation::Vertical, 6);
+            row.add_css_class("row");
+            let top = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+            let name = gtk::Label::new(Some(&display_name));
+            name.add_css_class("row-title");
+            top.append(&name);
+            let badge = gtk::Label::new(Some(dev.wake_label()));
+            badge.add_css_class("badge");
+            badge.add_css_class(if dev.can_wake() { "b-good" } else { "b-muted" });
+            top.append(&badge);
+            if managed {
+                let tag = gtk::Label::new(Some("In Power list"));
+                tag.add_css_class("badge");
+                tag.add_css_class("b-info");
+                top.append(&tag);
+            }
+            row.append(&top);
+            let mac = if dev.can_wake() {
+                dev.mac.as_str()
+            } else {
+                "not found"
+            };
+            let info = gtk::Label::new(Some(&format!("IP {} - MAC {}", dev.ip, mac)));
+            info.add_css_class("muted");
+            info.set_xalign(0.0);
+            info.set_wrap(true);
+            row.append(&info);
+            let summary = gtk::Label::new(Some(dev.wake_summary()));
+            summary.add_css_class(if dev.can_wake() { "ok-text" } else { "muted" });
+            summary.set_xalign(0.0);
+            summary.set_wrap(true);
+            row.append(&summary);
+            if managed {
+                row.append(&muted_label("Already in the managed Power list."));
+            } else {
+                let controls = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+                let add = gtk::Button::with_label("Add to Power list");
+                add.set_sensitive(!busy);
+                add.set_tooltip_text(Some(&format!(
+                    "Add {} (IP {}, MAC {}) to the managed Power list and save power.toml. Nothing is sent or woken.",
+                    display_name,
+                    dev.ip,
+                    if dev.can_wake() { dev.mac.as_str() } else { "not found" }
+                )));
+                let st = state.clone();
+                let dev = dev.clone();
+                add.connect_clicked(move |_| start_add_discovered(&st, dev.clone()));
+                controls.append(&add);
+                row.append(&controls);
+            }
+            discovered_box.append(&row);
+        }
+
         let (task_label, task_output, task_active) = match task.as_ref() {
             Some(t) => {
                 let exit = t
@@ -1365,6 +1476,147 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         render_devices(state);
         render_local(state);
         render_network(state);
+    }
+
+    fn start_power_scan(state: &Rc<RefCell<State>>) {
+        let cancel = Arc::new(AtomicBool::new(false));
+        {
+            let mut s = state.borrow_mut();
+            if s.power_scanning {
+                return;
+            }
+            s.power_scanning = true;
+            s.power_scan_cancel = cancel.clone();
+            s.power_scan_meta_text = "Scanning the LAN...".into();
+        }
+        set_activity(state, "Scanning the LAN for PCs and MAC addresses...");
+        render_power(state);
+        let tx = state.borrow().tx.clone();
+        std::thread::spawn(move || {
+            let outcome = lan_scan::scan_power_lan(&cancel);
+            let _ = tx.send(Msg::PowerScan(Box::new(outcome)));
+        });
+    }
+
+    fn toggle_power_scan(state: &Rc<RefCell<State>>) {
+        if state.borrow().power_scanning {
+            state
+                .borrow()
+                .power_scan_cancel
+                .store(true, Ordering::Relaxed);
+            set_activity(state, "Stopping the LAN scan...");
+            return;
+        }
+        start_power_scan(state);
+    }
+
+    fn on_power_scan(state: &Rc<RefCell<State>>, outcome: ScanOutcome) {
+        let message = {
+            let mut s = state.borrow_mut();
+            s.power_scanning = false;
+            if outcome.cancelled {
+                s.power_scan_meta_text = "Scan cancelled".into();
+                "LAN scan cancelled.".to_string()
+            } else {
+                let count = outcome.devices.len();
+                s.power_discovered = outcome.devices;
+                s.power_scan_meta_text = if count == 0 {
+                    "No PCs found".into()
+                } else {
+                    format!("{count} found")
+                };
+                if count == 0 {
+                    "LAN scan finished: no other PCs found on this network.".to_string()
+                } else {
+                    format!("LAN scan finished: {count} PC(s) found. Nothing was added or woken.")
+                }
+            }
+        };
+        set_activity(state, &message);
+        render_power(state);
+    }
+
+    fn start_add_discovered(state: &Rc<RefCell<State>>, dev: DiscoveredPc) {
+        let (cfg, tx) = {
+            let mut s = state.borrow_mut();
+            if s.power_busy {
+                return;
+            }
+            s.power_busy = true;
+            (s.power_cfg.clone(), s.tx.clone())
+        };
+        render_power(state);
+        set_activity(
+            state,
+            &format!("Adding {} to the Power list...", dev.display_name()),
+        );
+        std::thread::spawn(move || {
+            let mut cfg = cfg;
+            let dir = config_dir_path();
+            match power::add_discovered_and_save(&dir, &mut cfg, &dev) {
+                Ok(pc) => {
+                    let mac = if pc.wake_ready() {
+                        pc.normalized_mac()
+                    } else {
+                        "no MAC found".to_string()
+                    };
+                    let output = format!(
+                        "Added {} (IP {}, MAC {}) to the managed Power list and saved power.toml. No wake packet was sent. Wake still asks for confirmation.",
+                        pc.label(),
+                        pc.ip,
+                        mac
+                    );
+                    let _ = append_history(
+                        &power_history_path(),
+                        &pc.name,
+                        "Added to Power list",
+                        true,
+                        &format!("{} ({})", pc.ip, mac),
+                    );
+                    let _ = tx.send(Msg::PowerAdded {
+                        cfg: Some(cfg),
+                        message: format!("{} added to the Power list.", pc.label()),
+                        ok: true,
+                        output,
+                    });
+                }
+                Err(e) => {
+                    let _ = tx.send(Msg::PowerAdded {
+                        cfg: None,
+                        message: format!("Could not add {}: {e}", dev.display_name()),
+                        ok: false,
+                        output: e,
+                    });
+                }
+            }
+        });
+    }
+
+    fn on_power_added(
+        state: &Rc<RefCell<State>>,
+        cfg: Option<PowerConfig>,
+        message: String,
+        ok: bool,
+        output: String,
+    ) {
+        state.borrow_mut().power_busy = false;
+        if let Some(cfg) = cfg {
+            let mut s = state.borrow_mut();
+            s.power_cfg = cfg;
+            let combo = s.power_prompt_target.clone();
+            combo.remove_all();
+            for pc in &s.power_cfg.pcs {
+                combo.append_text(&pc.label());
+            }
+            if combo.active().is_none() && !s.power_cfg.pcs.is_empty() {
+                combo.set_active(Some(0));
+            }
+            s.power_last_check = None;
+        }
+        set_activity(state, &message);
+        set_output(state, "Add PC to Power list", &output, ok);
+        render_power(state);
+        tick_power(state);
     }
 
     fn set_busy(state: &Rc<RefCell<State>>, busy: bool) {
@@ -2056,8 +2308,9 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         };
         let (title, secondary, accept) = match action {
             "wake" => {
-                if !pc.wake_ready() {
-                    set_activity(state, "No MAC address is set for this PC.");
+                let gate = state.borrow().power_gate;
+                if let Err(e) = power::wake_allowed(gate, &pc) {
+                    set_activity(state, &e);
                     return;
                 }
                 (
@@ -2121,6 +2374,13 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         let Some(pc) = state.borrow().power_cfg.pcs.get(idx).cloned() else {
             return;
         };
+        if action == "wake" {
+            let gate = state.borrow().power_gate;
+            if let Err(e) = power::wake_allowed(gate, &pc) {
+                set_activity(state, &e);
+                return;
+            }
+        }
         let cfg = state.borrow().power_cfg.clone();
         let tx = state.borrow().tx.clone();
         {
@@ -2969,6 +3229,28 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         let power_pcs_box = gtk::Box::new(gtk::Orientation::Vertical, 8);
         power_card.append(&power_pcs_box);
 
+        let lan_head = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let lan_title = gtk::Label::new(Some("Discovered PCs on this LAN"));
+        lan_title.add_css_class("row-title");
+        lan_title.set_xalign(0.0);
+        let power_scan_meta = gtk::Label::new(Some("Not scanned yet"));
+        power_scan_meta.add_css_class("muted");
+        power_scan_meta.set_hexpand(true);
+        power_scan_meta.set_halign(gtk::Align::End);
+        let power_scan_btn = gtk::Button::with_label("Scan LAN");
+        power_scan_btn.set_tooltip_text(Some(
+            "Find PCs on this LAN and read their MAC addresses from the ARP table first. A short broadcast sweep runs only when the ARP table has no PCs. Select Cancel scan to stop.",
+        ));
+        lan_head.append(&lan_title);
+        lan_head.append(&power_scan_meta);
+        lan_head.append(&power_scan_btn);
+        power_card.append(&lan_head);
+        power_card.append(&muted_label(
+            "PCs found on this LAN with IP, MAC and host name when known. Adding one saves it to power.toml. Nothing is added or woken automatically. Wake-on-LAN must be on in the PC's BIOS and network card.",
+        ));
+        let power_discovered_box = gtk::Box::new(gtk::Orientation::Vertical, 6);
+        power_card.append(&power_discovered_box);
+
         let prompt_row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
         let power_prompt_target = gtk::ComboBoxText::new();
         for pc in &power_cfg.pcs {
@@ -3252,6 +3534,13 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
             power_helpers: Vec::new(),
             power_task: None,
             power_history: load_history(&power_history_path(), 12),
+            power_scan_btn: power_scan_btn.clone(),
+            power_scan_meta,
+            power_discovered_box,
+            power_discovered: Vec::new(),
+            power_scanning: false,
+            power_scan_meta_text: "Not scanned yet".into(),
+            power_scan_cancel: Arc::new(AtomicBool::new(false)),
         }));
 
         // Quick commands
@@ -3274,6 +3563,10 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         {
             let st = state.clone();
             power_gate_btn.connect_clicked(move |_| start_power_gate_toggle(&st));
+        }
+        {
+            let st = state.clone();
+            power_scan_btn.connect_clicked(move |_| toggle_power_scan(&st));
         }
         {
             let st = state.clone();
@@ -3435,6 +3728,13 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
                         ),
                         Msg::CmdDone { title, ok, output } => on_cmd_done(&st, title, ok, output),
                         Msg::Power(desk) => on_power(&st, *desk),
+                        Msg::PowerScan(outcome) => on_power_scan(&st, *outcome),
+                        Msg::PowerAdded {
+                            cfg,
+                            message,
+                            ok,
+                            output,
+                        } => on_power_added(&st, cfg, message, ok, output),
                         Msg::PowerTaskStarted { task, message } => {
                             on_power_task_started(&st, task, message)
                         }
@@ -3462,5 +3762,6 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         state.borrow()._window.present();
         tick_refresh(&state);
         tick_power(&state);
+        start_power_scan(&state);
     }
 }

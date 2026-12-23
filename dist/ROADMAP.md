@@ -43,6 +43,7 @@ hides the source window.
 
 | | Task | State |
 |---|---|---|
+| `[~]` | Wake any PC on LAN | Built in the Command Center Power panel: discovery reads the local ARP table first, then runs a short UDP sweep plus subnet broadcast only when the ARP table has no PCs; loopback, this PC and other subnets are skipped. Each discovered PC shows host name when known, IP, MAC and plain words **Can be woken: MAC address found.** or **Cannot be woken: no MAC address found.** **Scan LAN** / **Cancel scan** stops a fast scan. **Add to Power list** saves one PC to `power.toml`; nothing is auto-added. Power controls stay OFF by default and every Wake still asks first. Unit tests cover ARP/table parsing, MAC lookup, subnet filtering, add-to-managed, no auto-add and the wake gate (README updated). Live Command Center check with Nick pending. |
 | `[~]` | Drag a file to the edge | Built on Linux with drop tab and progress card. Needs a real two-PC drag check. |
 | `[~]` | Drag a process/window to the other PC | Built: hold F1 and drag an allowed window to the facing edge, then **Send back**. Needs a real two-PC drag check. |
 | `[~]` | Drop files on a viewer | Built. Needs a real two-PC check. |
