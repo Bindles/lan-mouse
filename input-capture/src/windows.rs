@@ -19,6 +19,10 @@ pub(crate) fn set_f1_listener(listener: Option<Box<dyn Fn(bool) + Send + Sync>>)
     event_thread::set_f1_listener(listener);
 }
 
+pub(crate) fn set_switch_listener(listener: Option<Box<dyn Fn() + Send + Sync>>) {
+    event_thread::set_switch_listener(listener);
+}
+
 pub struct WindowsInputCapture {
     event_rx: Receiver<(Position, CaptureEvent)>,
     release_rx: UnboundedReceiver<Position>,
@@ -44,6 +48,11 @@ impl Capture for WindowsInputCapture {
 
     async fn terminate(&mut self) -> Result<(), CaptureError> {
         Ok(())
+    }
+
+    async fn start(&mut self, pos: Position) -> Result<bool, CaptureError> {
+        self.event_thread.start_capture(pos);
+        Ok(true)
     }
 }
 

@@ -277,6 +277,12 @@ pub enum FrontendEvent {
     SendResult { code: u8, message: String },
     /// game mode state (true = mouse stays on this PC)
     GameMode(bool),
+    /// result of `lan-mouse switch` (ok, target PC, short message)
+    SwitchResult {
+        ok: bool,
+        to: Option<String>,
+        message: String,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -339,6 +345,8 @@ pub enum FrontendRequest {
     CancelTransfer,
     /// publish one stream event (used by the handoff helper)
     PublishEvent(StreamEvent),
+    /// move the pointer to the next connected PC, or back to this PC
+    SwitchClient,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]

@@ -119,6 +119,9 @@ fn run() -> Result<(), LanMouseError> {
                 Command::Hotkey(args) => run_async(async move {
                     lan_mouse::hotkey::run(args).await.map_err(io::Error::other)
                 })?,
+                Command::Switch(args) => run_async(async move {
+                    lan_mouse::switch::run(args).await.map_err(io::Error::other)
+                })?,
                 Command::Discover(args) => {
                     lan_mouse::discover::run(&config, args).map_err(io::Error::other)?
                 }

@@ -1150,6 +1150,9 @@ impl SettingsApp {
                 });
             }
             FrontendEvent::Stream(_) | FrontendEvent::SendResult { .. } => {}
+            FrontendEvent::SwitchResult { message, .. } => {
+                self.status = message;
+            }
             FrontendEvent::GameMode(on) => {
                 self.game_mode = on;
                 self.status = if on {

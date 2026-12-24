@@ -7,6 +7,7 @@ use crate::helper::HelperArgs;
 use crate::hotkey::HotkeyArgs;
 use crate::keys::KeysArgs;
 use crate::options::OptionsArgs;
+use crate::switch::SwitchArgs;
 use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum};
 use notify::event::ModifyKind;
 use notify::{EventKind, RecommendedWatcher, Watcher};
@@ -208,6 +209,9 @@ pub enum Command {
     /// handle the global F1 hotkey (called by the desktop key binding)
     #[command(hide = true)]
     Hotkey(HotkeyArgs),
+    /// move the pointer to the next connected PC, or back to this PC
+    /// (Super+Alt+F2)
+    Switch(SwitchArgs),
     /// list PCs on the local network (installed or not)
     Discover(DiscoverArgs),
     /// show this PC's devices, network and system summary

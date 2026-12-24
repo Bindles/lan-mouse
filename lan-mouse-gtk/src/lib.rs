@@ -324,6 +324,9 @@ fn build_ui(app: &Application) {
                     FrontendEvent::IncomingDisconnected(addr) => {
                         window.show_toast(format!("{addr} disconnected").as_str());
                     }
+                    FrontendEvent::SwitchResult { message, .. } => {
+                        window.show_toast(message.as_str());
+                    }
                     FrontendEvent::Stream(_)
                     | FrontendEvent::SendResult { .. }
                     | FrontendEvent::GameMode(_) => {}

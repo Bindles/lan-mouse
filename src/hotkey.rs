@@ -239,6 +239,18 @@ pub fn start_windows_listener() -> std::io::Result<()> {
     std::thread::Builder::new()
         .name("lan-mouse-f1".into())
         .spawn(move || windows_listener_loop(rx))?;
+
+    let (switch_tx, switch_rx) = std::sync::mpsc::channel::<()>();
+    input_capture::set_switch_listener(Some(Box::new(move || {
+        let _ = switch_tx.send(());
+    })));
+    std::thread::Builder::new()
+        .name("lan-mouse-switch".into())
+        .spawn(move || {
+            while switch_rx.recv().is_ok() {
+                crate::switch::send_switch_request();
+            }
+        })?;
     Ok(())
 }
 

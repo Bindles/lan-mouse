@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::f64::consts::PI;
 use std::pin::Pin;
 use std::task::{Context, Poll, ready};
@@ -14,6 +15,7 @@ pub struct DummyInputCapture {
     start: Option<Instant>,
     interval: Interval,
     offset: (i32, i32),
+    pending: VecDeque<(Position, CaptureEvent)>,
 }
 
 impl DummyInputCapture {
@@ -22,6 +24,7 @@ impl DummyInputCapture {
             start: None,
             interval: time::interval(Duration::from_millis(1)),
             offset: (0, 0),
+            pending: VecDeque::new(),
         }
     }
 }
@@ -49,6 +52,12 @@ impl Capture for DummyInputCapture {
     async fn terminate(&mut self) -> Result<(), CaptureError> {
         Ok(())
     }
+
+    async fn start(&mut self, pos: Position) -> Result<bool, CaptureError> {
+        self.start = Some(Instant::now());
+        self.pending.push_back((pos, CaptureEvent::Begin));
+        Ok(true)
+    }
 }
 
 const FREQUENCY_HZ: f64 = 1.0;
@@ -58,6 +67,9 @@ impl Stream for DummyInputCapture {
     type Item = Result<(Position, CaptureEvent), CaptureError>;
 
     fn poll_next(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Self::Item>> {
+        if let Some(event) = self.pending.pop_front() {
+            return Poll::Ready(Some(Ok(event)));
+        }
         let current = ready!(self.interval.poll_tick(cx));
         let event = match self.start {
             None => {

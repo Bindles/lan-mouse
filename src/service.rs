@@ -78,6 +78,14 @@ pub struct Service {
     emulation_status: Status,
     /// game mode keeps the mouse and keyboard on this PC
     game_mode: bool,
+    /// client that currently owns the captured pointer, if any
+    active_capture_client: Option<ClientHandle>,
+    /// target chosen by the quick switch hotkey, until capture enters it
+    pending_switch: Option<ClientHandle>,
+    /// the quick switch hotkey asked to return to this PC
+    switching_back: bool,
+    /// last quick switch target, so repeated presses cycle through peers
+    last_switch_target: Option<ClientHandle>,
     /// last time any peer was seen; used for idle shutdown
     last_peer_seen: Instant,
     /// keep track of registered connections to avoid duplicate barriers
@@ -159,6 +167,10 @@ impl Service {
             capture_status: Default::default(),
             emulation_status: Default::default(),
             game_mode: false,
+            active_capture_client: None,
+            pending_switch: None,
+            switching_back: false,
+            last_switch_target: None,
             last_peer_seen: Instant::now(),
             incoming_conn_info: Default::default(),
             incoming_conns: Default::default(),
@@ -358,7 +370,84 @@ impl Service {
             FrontendRequest::PublishEvent(event) => {
                 self.notify_frontend(FrontendEvent::Stream(event));
             }
+            FrontendRequest::SwitchClient => self.switch_client(),
         }
+    }
+
+    /// Super+Alt+F2 / `lan-mouse switch`: go back to this PC when controlling
+    /// a peer, otherwise start controlling the next connected active peer.
+    fn switch_client(&mut self) {
+        if self.game_mode {
+            let message = "Game mode is on. Switch is off.".to_string();
+            log::info!("quick switch: {message}");
+            self.notify_frontend(FrontendEvent::SwitchResult {
+                ok: false,
+                to: None,
+                message,
+            });
+            return;
+        }
+        if self.active_capture_client.is_some() {
+            let local = crate::handoff::local_name();
+            let message = format!("Back on {local}");
+            self.switching_back = true;
+            self.pending_switch = None;
+            self.capture.release();
+            self.notify_frontend(FrontendEvent::SwitchResult {
+                ok: true,
+                to: Some(local),
+                message,
+            });
+            return;
+        }
+        let candidates: Vec<ClientHandle> = self
+            .client_manager
+            .get_client_states()
+            .into_iter()
+            .filter(|(handle, _, state)| {
+                state.active
+                    && (state.alive
+                        || state.active_addr.is_some()
+                        || self.connection.is_connected(*handle))
+            })
+            .map(|(handle, _, _)| handle)
+            .collect();
+        let Some(target) = crate::switch::next_connected(&candidates, self.last_switch_target)
+        else {
+            let message = "No other PC is connected.".to_string();
+            log::info!("quick switch: {message}");
+            self.notify_frontend(FrontendEvent::SwitchResult {
+                ok: false,
+                to: None,
+                message,
+            });
+            return;
+        };
+        let name = self.client_label(target);
+        let message = format!("Moving to {name}");
+        self.last_switch_target = Some(target);
+        self.pending_switch = Some(target);
+        self.switching_back = false;
+        self.capture.start_client(target);
+        log::info!("quick switch: {message}");
+        self.notify_frontend(FrontendEvent::SwitchResult {
+            ok: true,
+            to: Some(name),
+            message,
+        });
+    }
+
+    fn client_label(&self, handle: ClientHandle) -> String {
+        self.client_manager
+            .get_state(handle)
+            .map(|(config, _)| {
+                config
+                    .hostname
+                    .filter(|name| !name.trim().is_empty())
+                    .or_else(|| config.fix_ips.first().map(|ip| ip.to_string()))
+                    .unwrap_or_else(|| format!("PC {}", handle + 1))
+            })
+            .unwrap_or_else(|| "unknown PC".to_string())
     }
 
     fn save_config(&mut self) {
@@ -523,6 +612,14 @@ impl Service {
             }
             ICaptureEvent::ClientEntered(handle) => {
                 log::info!("entering client {handle} ...");
+                self.active_capture_client = Some(handle);
+                if self.pending_switch == Some(handle) {
+                    self.pending_switch = None;
+                    let name = self.client_label(handle);
+                    let message = format!("Now on {name}");
+                    log::info!("quick switch: {message}");
+                    crate::extras::notify("Lan Mouse", &message);
+                }
                 if let Some(ips) = self.client_manager.get_ips(handle) {
                     for ip in ips {
                         self.emulation.note_outgoing_enter(ip);
@@ -533,9 +630,20 @@ impl Service {
             }
             ICaptureEvent::ClientLeft(handle) => {
                 log::info!("leaving client {handle} ...");
+                if self.active_capture_client == Some(handle) {
+                    self.active_capture_client = None;
+                }
+                if self.switching_back {
+                    self.switching_back = false;
+                    let local = crate::handoff::local_name();
+                    let message = format!("Back on {local}");
+                    log::info!("quick switch: {message}");
+                    crate::extras::notify("Lan Mouse", &message);
+                }
                 write_capture_state(false);
                 self.spawn_hook_command(handle, HookKind::Leave);
             }
+            ICaptureEvent::SwitchRequested => self.switch_client(),
         }
     }
 
@@ -560,6 +668,10 @@ impl Service {
             return;
         }
         self.game_mode = on;
+        if on {
+            self.pending_switch = None;
+            self.switching_back = false;
+        }
         self.capture.set_game_mode(on);
         self.emulation.set_game_mode(on);
         write_capture_state(false);

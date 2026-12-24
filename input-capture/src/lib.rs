@@ -36,6 +36,13 @@ pub fn set_f1_listener(listener: Option<Box<dyn Fn(bool) + Send + Sync>>) {
     windows::set_f1_listener(listener);
 }
 
+/// Windows: listen for the physical Super+Alt+F2 switch hotkey. The callback
+/// runs on the keyboard hook thread and must not block.
+#[cfg(windows)]
+pub fn set_switch_listener(listener: Option<Box<dyn Fn() + Send + Sync>>) {
+    windows::set_switch_listener(listener);
+}
+
 #[cfg(x11)]
 mod x11;
 
@@ -219,6 +226,15 @@ impl InputCapture {
         })
     }
 
+    /// Start capture without crossing a screen edge, if the backend can.
+    /// Returns false when the caller must trigger the normal edge barrier.
+    pub async fn start(&mut self, id: CaptureHandle) -> Result<bool, CaptureError> {
+        let Some(&pos) = self.id_map.get(&id) else {
+            return Ok(false);
+        };
+        self.capture.start(pos).await
+    }
+
     /// check whether the given keys are pressed
     pub fn keys_pressed(&self, keys: &[scancode::Linux]) -> bool {
         keys.iter().all(|k| self.pressed_keys.contains(k))
@@ -312,6 +328,11 @@ trait Capture: Stream<Item = Result<(Position, CaptureEvent), CaptureError>> + U
 
     /// destroy the input capture
     async fn terminate(&mut self) -> Result<(), CaptureError>;
+
+    /// start capture at `pos` without an edge crossing; false means unsupported
+    async fn start(&mut self, _pos: Position) -> Result<bool, CaptureError> {
+        Ok(false)
+    }
 }
 
 async fn create_backend(
@@ -376,6 +397,17 @@ async fn create(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn dummy_capture_can_start_at_a_requested_position() {
+        use futures::StreamExt;
+        let mut capture = InputCapture::new(Some(Backend::Dummy)).await.unwrap();
+        capture.create(1, Position::Right).await.unwrap();
+        assert!(capture.start(1).await.unwrap());
+        let (handle, event) = capture.next().await.unwrap().unwrap();
+        assert_eq!(handle, 1);
+        assert_eq!(event, CaptureEvent::Begin);
+    }
 
     #[tokio::test]
     async fn duplicate_create_and_unknown_destroy_do_not_panic() {

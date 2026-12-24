@@ -35,6 +35,10 @@ pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'
         ),
         ("Hold F1 at edge + drag files", extras_mode),
         ("SUPER + F1", "Open this key sheet."),
+        (
+            "SUPER + ALT + F2",
+            "Move the mouse to the next PC, or back to this PC.",
+        ),
         ("SUPER + K", "Open all Omarchy keys."),
         (
             "Clipboard",
@@ -223,6 +227,7 @@ mod tests {
         assert!(!rows.iter().any(|(k, _)| *k == "F1 (hold)"));
         assert!(!rows.iter().any(|(k, _)| *k == "F1 (long hold)"));
         assert!(rows.iter().any(|(k, _)| *k == "SUPER + F1"));
+        assert!(rows.iter().any(|(k, _)| *k == "SUPER + ALT + F2"));
         assert!(keys_text(true, Some(true)).contains("Transfer mode: ON"));
         let json: serde_json::Value = serde_json::from_str(&keys_json(false, None)).unwrap();
         assert_eq!(json["extras"], false);

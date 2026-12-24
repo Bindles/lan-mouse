@@ -18,7 +18,7 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F2, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetCursorPos,
@@ -72,6 +72,11 @@ impl EventThread {
         self.client_update(ClientUpdate::Destroy(pos));
     }
 
+    /// Start control of a client without moving to the screen edge.
+    pub(crate) fn start_capture(&self, pos: Position) {
+        self.client_update(ClientUpdate::Start(pos));
+    }
+
     fn exit(&self) {
         self.signal(RequestType::Exit);
     }
@@ -111,6 +116,7 @@ enum RequestType {
 enum ClientUpdate {
     Create(Position),
     Destroy(Position),
+    Start(Position),
 }
 
 fn try_send_event(
@@ -129,6 +135,18 @@ static F1_LISTENER: Mutex<Option<F1Listener>> = Mutex::new(None);
 
 pub(super) fn set_f1_listener(listener: Option<F1Listener>) {
     if let Ok(mut slot) = F1_LISTENER.lock() {
+        *slot = listener;
+    }
+}
+
+/// Local Super+Alt+F2 listener installed by the Windows daemon. Runs on the
+/// keyboard hook thread, so it only hands off to a channel.
+type SwitchListener = Box<dyn Fn() + Send + Sync>;
+static SWITCH_LISTENER: Mutex<Option<SwitchListener>> = Mutex::new(None);
+static LAST_SWITCH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
+
+pub(super) fn set_switch_listener(listener: Option<SwitchListener>) {
+    if let Ok(mut slot) = SWITCH_LISTENER.lock() {
         *slot = listener;
     }
 }
@@ -639,11 +657,43 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 }
 
 unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // F1 is the Lan Mouse hotkey. Handle it before input capture so it also
-    // works while this PC is sending input to the other PC, and so the game or
-    // app does not also receive F1. Injected keys from the other PC are ignored.
+    // Super+Alt+F2 switches to the next PC (or back to this PC). It works
+    // before capture and while this PC controls the other PC. Injected keys
+    // from the other PC are ignored, so a game on this PC does not trigger it
+    // while the other PC controls this one.
     if ncode >= 0 {
         let kb: KBDLLHOOKSTRUCT = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        if kb.vkCode == VK_F2.0 as u32 && !kb.flags.contains(LLKHF_INJECTED) {
+            let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
+            if down
+                && (key_held(VK_LWIN.0 as i32) || key_held(VK_RWIN.0 as i32))
+                && key_held(VK_MENU.0 as i32)
+            {
+                let fire = LAST_SWITCH
+                    .lock()
+                    .ok()
+                    .map(|mut last| {
+                        let fire = last
+                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(350));
+                        if fire {
+                            *last = Some(std::time::Instant::now());
+                        }
+                        fire
+                    })
+                    .unwrap_or(false);
+                if fire {
+                    if let Ok(slot) = SWITCH_LISTENER.lock() {
+                        if let Some(listener) = slot.as_ref() {
+                            listener();
+                        }
+                    }
+                }
+                return LRESULT(1);
+            }
+        }
+        // F1 is the Lan Mouse hotkey. Handle it before input capture so it also
+        // works while this PC is sending input to the other PC, and so the game or
+        // app does not also receive F1. Injected keys from the other PC are ignored.
         if kb.vkCode == VK_F1.0 as u32 && !kb.flags.contains(LLKHF_INJECTED) {
             let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
             let up = wparam.0 == WM_KEYUP as usize || wparam.0 == WM_SYSKEYUP as usize;
@@ -785,6 +835,22 @@ fn update_clients(request: ClientUpdate) {
                 clear_active_client(false);
             }
             CLIENTS.with_borrow_mut(|clients| clients.remove(&pos));
+        }
+        ClientUpdate::Start(pos) => {
+            if !CLIENTS.with_borrow(|clients| clients.contains(&pos)) {
+                return;
+            }
+            if ACTIVE_CLIENT.get() != Some(pos) {
+                clear_active_client(false);
+                let entry_point = cursor_pos().unwrap_or((0, 0));
+                PREV_POS.replace(Some(entry_point));
+                ENTRY_POINT.replace(entry_point);
+                ACTIVE_CLIENT.replace(Some(pos));
+            }
+            if let Err(e) = try_send_event(pos, CaptureEvent::Begin) {
+                log::warn!("quick switch: capture busy ({e})");
+                clear_active_client(false);
+            }
         }
     }
 }

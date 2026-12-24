@@ -25,6 +25,7 @@ pub mod service;
 mod share;
 pub mod start;
 pub mod status;
+pub mod switch;
 #[cfg(target_os = "linux")]
 pub mod wake;
 #[cfg(windows)]

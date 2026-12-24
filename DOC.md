@@ -31,6 +31,15 @@ launcher (Linux desktop entry; Windows Desktop and Start Menu shortcut), keeps
 Linux login start enabled, and only starts the handoff service/daemon when
 Transfer mode is on for this session.
 
+Super+Alt+F2 is the quick switch chord (`lan-mouse switch`). It moves the
+mouse to the next connected PC at once (at the position where the cursor was
+last left on that PC), or back to this PC while controlling another PC. On
+Linux the Hyprland binding calls `lan-mouse switch`; while input is captured,
+the capture task catches the chord itself because Hyprland shortcuts are
+inhibited. On Windows the keyboard hook catches it before capture, and ignores
+injected keys from the other PC. Game mode refuses the switch. The daemon logs
+and shows a short note with the PC name.
+
 F1 works on both PCs while the mouse daemon runs. On Linux the Hyprland
 binding calls `lan-mouse hotkey f1 down|up`. On Windows the mouse daemon
 registers a listener with the input-capture keyboard hook, before input is

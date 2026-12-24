@@ -45,6 +45,8 @@ pub(crate) enum ICaptureEvent {
     /// remote `Leave`, explicit `Release` request, send
     /// failure, or destroy of the active capture).
     ClientLeft(u64),
+    /// The local Super+Alt+F2 chord was pressed while capturing input.
+    SwitchRequested,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -71,6 +73,8 @@ enum CaptureRequest {
     SetReleaseBind(Vec<scancode::Linux>),
     /// remove all edge captures while on, restore them while off
     SetGameMode(bool),
+    /// start controlling a client without crossing the screen edge
+    Start(CaptureHandle),
 }
 
 impl Capture {
@@ -96,6 +100,7 @@ impl Capture {
             state: Default::default(),
             waiting_since: None,
             pending_input: Default::default(),
+            last_switch_hotkey: None,
         };
         let task = spawn_local(capture_task.run());
         Self {
@@ -141,6 +146,15 @@ impl Capture {
     pub(crate) fn release(&self) {
         self.request_tx
             .send(CaptureRequest::Release)
+            .expect("channel closed");
+    }
+
+    /// Start control of `handle` without an edge crossing. The backend starts
+    /// capture directly when it can; Linux falls back to moving the pointer
+    /// onto that client's edge barrier.
+    pub(crate) fn start_client(&self, handle: CaptureHandle) {
+        self.request_tx
+            .send(CaptureRequest::Start(handle))
             .expect("channel closed");
     }
 
@@ -194,6 +208,8 @@ struct CaptureTask {
     /// input captured while waiting for the peer to acknowledge `Enter`,
     /// sent as soon as the `Ack` arrives
     pending_input: VecDeque<Event>,
+    /// debounce for the Super+Alt+F2 switch chord while input is captured
+    last_switch_hotkey: Option<Instant>,
 }
 
 /// After control is handed over, the cursor rests on the edge it just
@@ -323,6 +339,7 @@ impl CaptureTask {
                             self.release_bind.borrow_mut().clone_from(&bind);
                         }
                         CaptureRequest::SetGameMode(on) => self.game_mode = on,
+                        CaptureRequest::Start(_) => { /* capture session is not running */ }
                     },
                     _ = tokio::time::sleep(Duration::from_secs(1)), if auto_retry => break,
                     _ = self.cancellation_token.cancelled() => break 'run,
@@ -467,6 +484,22 @@ impl CaptureTask {
                     CaptureRequest::SetGameMode(on) => {
                         self.apply_game_mode(capture, on).await?;
                     }
+                    CaptureRequest::Start(h) => {
+                        if self.active_client == Some(h) {
+                            continue;
+                        }
+                        let Some(pos) = self.get_pos(h) else {
+                            log::warn!("quick switch: capture handle {h} has no position");
+                            continue;
+                        };
+                        let started = capture.start(h).await?;
+                        if !started {
+                            #[cfg(target_os = "linux")]
+                            if let Err(e) = crate::switch::warp_to_edge(to_ipc_pos(pos)) {
+                                log::warn!("quick switch: {e}");
+                            }
+                        }
+                    }
                 },
                 _ = self.cancellation_token.cancelled() => break,
             }
@@ -521,6 +554,31 @@ impl CaptureTask {
                 let _ = capture.release().await;
             }
             return Ok(());
+        }
+
+        // Super+Alt+F2 switches PCs while input is captured. The compositor
+        // shortcut inhibitor hides this chord from Hyprland during capture.
+        if let CaptureEvent::Input(Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. })) =
+            &event
+        {
+            if *key == scancode::Linux::KeyF2 as u32 {
+                let meta = capture.keys_pressed(&[scancode::Linux::KeyLeftMeta]);
+                let alt = capture.keys_pressed(&[scancode::Linux::KeyLeftAlt])
+                    || capture.keys_pressed(&[scancode::Linux::KeyRightalt]);
+                if crate::switch::switch_chord_pressed(meta, alt, true) {
+                    if self
+                        .last_switch_hotkey
+                        .is_none_or(|t| t.elapsed() >= Duration::from_millis(350))
+                    {
+                        self.last_switch_hotkey = Some(Instant::now());
+                        self.pending_input.clear();
+                        self.event_tx
+                            .send(ICaptureEvent::SwitchRequested)
+                            .expect("channel closed");
+                    }
+                    return Ok(());
+                }
+            }
         }
 
         if event == CaptureEvent::Release {
@@ -735,6 +793,15 @@ fn to_capture_pos(pos: lan_mouse_ipc::Position) -> input_capture::Position {
         lan_mouse_ipc::Position::Right => input_capture::Position::Right,
         lan_mouse_ipc::Position::Top => input_capture::Position::Top,
         lan_mouse_ipc::Position::Bottom => input_capture::Position::Bottom,
+    }
+}
+
+fn to_ipc_pos(pos: input_capture::Position) -> lan_mouse_ipc::Position {
+    match pos {
+        input_capture::Position::Left => lan_mouse_ipc::Position::Left,
+        input_capture::Position::Right => lan_mouse_ipc::Position::Right,
+        input_capture::Position::Top => lan_mouse_ipc::Position::Top,
+        input_capture::Position::Bottom => lan_mouse_ipc::Position::Bottom,
     }
 }
 
