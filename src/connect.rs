@@ -56,11 +56,50 @@ const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 
 type Transport = Arc<dyn Conn + Send + Sync>;
 
+/// Quiet repeated reconnect logs when a peer is down or stuck on an old
+/// build. The first line logs at once; the same tag at most once per interval,
+/// with a count of the lines that were skipped.
+const LOG_REPEAT_INTERVAL: Duration = Duration::from_secs(30);
+
+type LogThrottle = RefCell<HashMap<&'static str, (std::time::Instant, u32)>>;
+
+thread_local! {
+    static LOG_THROTTLE: LogThrottle = RefCell::new(HashMap::new());
+}
+
+fn log_throttled(level: log::Level, tag: &'static str, msg: impl FnOnce() -> String) {
+    LOG_THROTTLE.with(|cache| {
+        let mut cache = cache.borrow_mut();
+        let now = std::time::Instant::now();
+        match cache.get_mut(tag) {
+            Some((last, skipped)) if now.duration_since(*last) < LOG_REPEAT_INTERVAL => {
+                *skipped += 1;
+            }
+            Some((last, skipped)) => {
+                let skipped = std::mem::take(skipped);
+                *last = now;
+                let text = msg();
+                if skipped > 0 {
+                    log::log!(level, "{text} ({skipped} similar messages skipped)");
+                } else {
+                    log::log!(level, "{text}");
+                }
+            }
+            None => {
+                cache.insert(tag, (now, 0));
+                log::log!(level, "{}", msg());
+            }
+        }
+    });
+}
+
 async fn connect(
     addr: SocketAddr,
     cert: Certificate,
 ) -> Result<(Transport, SocketAddr), (SocketAddr, LanMouseConnectionError)> {
-    log::info!("connecting to {addr} ...");
+    log_throttled(log::Level::Info, "connecting", || {
+        format!("connecting to {addr} ...")
+    });
     let bind_addr = if addr.is_ipv6() {
         "[::]:0"
     } else {
@@ -101,7 +140,9 @@ async fn connect_any(
     while let Some(result) = attempts.join_next().await {
         match result {
             Ok(Ok(connection)) => return Ok(connection),
-            Ok(Err((addr, error))) => log::warn!("failed to connect to {addr}: {error}"),
+            Ok(Err((addr, error))) => log_throttled(log::Level::Warn, "connect_failed", || {
+                format!("failed to connect to {addr}: {error}")
+            }),
             Err(error) => log::warn!("connection task failed: {error}"),
         }
     }
@@ -276,7 +317,9 @@ impl ConnectionContext {
             .into_iter()
             .map(|ip| SocketAddr::new(ip, port))
             .collect::<Vec<_>>();
-        log::info!("client {handle} connecting using refreshed addresses: {addrs:?}");
+        log_throttled(log::Level::Info, "refreshed_addresses", || {
+            format!("client {handle} connecting using refreshed addresses: {addrs:?}")
+        });
         connect_any(&addrs, self.cert.clone()).await
     }
 
@@ -366,9 +409,13 @@ async fn run_connection(
                 retry_delay = INITIAL_RETRY_DELAY;
             }
         } else if let Err(error) = connection {
-            log::warn!("client {handle} connection failed: {error}");
+            log_throttled(log::Level::Warn, "connection_failed", || {
+                format!("client {handle} connection failed: {error}")
+            });
         }
-        log::info!("client {handle} retrying resolution and connection in {retry_delay:?}");
+        log_throttled(log::Level::Info, "retrying", || {
+            format!("client {handle} retrying resolution and connection in {retry_delay:?}")
+        });
         tokio::select! {
             biased;
             _ = context.stop.cancelled() => return,
@@ -393,7 +440,9 @@ async fn ping_pong(conn: &Transport, last_pong: &Cell<Option<Instant>>) {
         }
         tokio::time::sleep(HEARTBEAT_INTERVAL).await;
         if last_pong.get().unwrap_or(connected).elapsed() >= HEARTBEAT_TIMEOUT {
-            log::warn!("peer did not respond; reconnecting");
+            log_throttled(log::Level::Warn, "peer_no_response", || {
+                "peer did not respond; reconnecting".to_owned()
+            });
             return;
         }
     }

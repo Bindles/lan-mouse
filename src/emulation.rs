@@ -247,6 +247,8 @@ impl ListenTask {
         let mut interval = tokio::time::interval(Duration::from_secs(1));
         let mut last_response = HashMap::new();
         let mut rejected_connections = HashMap::new();
+        let mut release_warn_last: Option<std::time::Instant> = None;
+        let mut release_warn_skipped = 0u32;
         loop {
             select! {
                 e = self.listener.next() => {match e {
@@ -406,7 +408,23 @@ impl ListenTask {
                         .collect();
                     for addr in stale {
                         last_response.remove(&addr);
-                        log::warn!("releasing keys: {addr} not responding!");
+                        let now = std::time::Instant::now();
+                        if release_warn_last
+                            .is_none_or(|last| now.duration_since(last) >= Duration::from_secs(30))
+                        {
+                            if release_warn_skipped > 0 {
+                                log::warn!(
+                                    "releasing keys: {addr} not responding! ({} similar messages skipped)",
+                                    release_warn_skipped
+                                );
+                                release_warn_skipped = 0;
+                            } else {
+                                log::warn!("releasing keys: {addr} not responding!");
+                            }
+                            release_warn_last = Some(now);
+                        } else {
+                            release_warn_skipped += 1;
+                        }
                         self.enter_gate.leave(addr);
                         self.emulation_proxy.remove(addr);
                         // Tell the source to release its capture and held keys
