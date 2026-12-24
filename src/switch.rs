@@ -1,14 +1,17 @@
-//! Quick switch: move the pointer to the next PC without crossing the screen edge.
+//! Quick switch: move the pointer to another PC without crossing the screen edge.
 //!
-//! On Linux the Hyprland binding calls `lan-mouse switch`, and the capture task
-//! also catches the hotkey while input is captured. On Windows the keyboard
-//! hook catches it. The shortcut is Super+Alt+F2: Super+arrows and Super+1..0
-//! stay free for Hyprland, and games rarely use Super+Alt+F2.
+//! Super+Alt+F1/F2/F3 map to one PC each (`[switch_keys]` in config.toml):
+//! F1 = this PC ("come back here"), F2 = first peer, F3 = second peer by
+//! default. Explicit mappings win. `lan-mouse switch` with no target cycles
+//! through connected peers, and `lan-mouse switch --to <peer>` targets one PC.
 //!
-//! If this PC controls a remote PC, the shortcut releases control and returns
-//! here. Otherwise it picks the next active, connected peer. The remote cursor
-//! stays where it was left last time on that PC, and the daemon logs and shows
-//! a short note with the PC name.
+//! On Linux the Hyprland binding calls `lan-mouse switch --key f2`, and the
+//! capture task also catches the chord while input is captured. On Windows the
+//! keyboard hook catches it and ignores injected keys from the other PC.
+//!
+//! If the target is this PC, control returns here. If this PC controls another
+//! PC, it releases control first. The target keeps its remembered cursor
+//! position, and the daemon logs and shows a short note with the PC name.
 
 use clap::Args as ClapArgs;
 use futures::StreamExt;
@@ -20,9 +23,30 @@ use std::time::Duration;
 
 #[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
 pub struct SwitchArgs {
+    /// PC name or IP to switch to (`this` or the local hostname comes back here)
+    #[arg(long)]
+    pub to: Option<String>,
+    /// switch key slot from config: f1, f2 or f3
+    #[arg(long)]
+    pub key: Option<String>,
     /// print machine-readable JSON
     #[arg(long)]
     pub json: bool,
+}
+
+/// What a switch target name resolves to.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SwitchTarget {
+    Local,
+    Client(ClientHandle),
+    NotFound,
+}
+
+/// What a switch key slot points at before its connection state is checked.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum KeyTarget {
+    Local,
+    Peer(String),
 }
 
 /// Pick the next handle after `last`, wrapping around. Keeps peers in a
@@ -47,10 +71,80 @@ pub fn next_connected(
     }
 }
 
-/// True for the Super+Alt+F2 switch chord. Left Meta is the Super key on both
+/// True for a Super+Alt+F-key switch chord. Left Meta is the Super key on both
 /// Linux and Windows.
-pub fn switch_chord_pressed(meta: bool, alt: bool, f2: bool) -> bool {
-    meta && alt && f2
+pub fn switch_chord_pressed(meta: bool, alt: bool, fkey: bool) -> bool {
+    meta && alt && fkey
+}
+
+/// Linux scancode for F1, F2 or F3 to a switch key slot.
+pub fn key_from_scancode(key: u32) -> Option<&'static str> {
+    use input_event::scancode::Linux;
+    match key {
+        k if k == Linux::KeyF1 as u32 => Some("f1"),
+        k if k == Linux::KeyF2 as u32 => Some("f2"),
+        k if k == Linux::KeyF3 as u32 => Some("f3"),
+        _ => None,
+    }
+}
+
+/// Normalise `f1`/`F2` style key names.
+pub fn normalize_key(key: &str) -> Result<String, String> {
+    let key = key.trim().to_ascii_lowercase();
+    match key.as_str() {
+        "f1" | "f2" | "f3" => Ok(key),
+        _ => Err(format!("key must be f1, f2 or f3, not `{key}`")),
+    }
+}
+
+/// Resolve a PC name, IP or local name. Matching is case-insensitive.
+pub fn resolve_peer(
+    name: &str,
+    local_name: &str,
+    clients: &[(ClientHandle, String, Vec<String>)],
+) -> SwitchTarget {
+    let want = name.trim().to_ascii_lowercase();
+    if want.is_empty() {
+        return SwitchTarget::NotFound;
+    }
+    let local = local_name.trim().to_ascii_lowercase();
+    let local_short = local.split('.').next().unwrap_or(local.as_str());
+    if matches!(want.as_str(), "this" | "local" | "here") || want == local || want == local_short {
+        return SwitchTarget::Local;
+    }
+    clients
+        .iter()
+        .find(|(_, host, ips)| {
+            let host = host.trim().to_ascii_lowercase();
+            let host_short = host.split('.').next().unwrap_or(host.as_str());
+            host == want
+                || host_short == want
+                || ips.iter().any(|ip| ip.trim().eq_ignore_ascii_case(&want))
+        })
+        .map(|(handle, _, _)| SwitchTarget::Client(*handle))
+        .unwrap_or(SwitchTarget::NotFound)
+}
+
+/// Resolve a key slot. An explicit mapping wins; with no mapping, F1 is this PC,
+/// F2 is the first connected peer and F3 the second, ordered by handle.
+pub fn key_target(
+    key: &str,
+    configured: Option<&str>,
+    connected_peers: &[(ClientHandle, String)],
+) -> Option<KeyTarget> {
+    if let Some(peer) = configured.map(str::trim).filter(|peer| !peer.is_empty()) {
+        return Some(KeyTarget::Peer(peer.to_string()));
+    }
+    match key {
+        "f1" => Some(KeyTarget::Local),
+        "f2" => connected_peers
+            .first()
+            .map(|(_, name)| KeyTarget::Peer(name.clone())),
+        "f3" => connected_peers
+            .get(1)
+            .map(|(_, name)| KeyTarget::Peer(name.clone())),
+        _ => None,
+    }
 }
 
 /// Warp target on the monitor that owns the requested screen edge.
@@ -143,20 +237,28 @@ pub(crate) fn warp_to_edge(pos: lan_mouse_ipc::Position) -> Result<(), String> {
 
 /// Best-effort IPC switch used by the Windows keyboard hook listener.
 #[cfg(windows)]
-pub(crate) fn send_switch_request() {
+pub(crate) fn send_switch_request(key: Option<String>) {
     let Ok((_rx, mut tx)) = lan_mouse_ipc::try_connect() else {
         return;
     };
-    let _ = tx.request(FrontendRequest::SwitchClient);
+    let _ = tx.request(FrontendRequest::SwitchClient { key, to: None });
 }
 
 async fn request_switch(
     rx: &mut AsyncFrontendEventReader,
     tx: &mut AsyncFrontendRequestWriter,
+    args: &SwitchArgs,
 ) -> Result<(bool, Option<String>, String), String> {
-    tx.request(FrontendRequest::SwitchClient)
-        .await
-        .map_err(|e| format!("could not talk to Lan Mouse service: {e}"))?;
+    if args.to.is_some() && args.key.is_some() {
+        return Err("use either --to or --key, not both.".to_string());
+    }
+    let key = args.key.as_deref().map(normalize_key).transpose()?;
+    tx.request(FrontendRequest::SwitchClient {
+        key,
+        to: args.to.clone(),
+    })
+    .await
+    .map_err(|e| format!("could not talk to Lan Mouse service: {e}"))?;
     let deadline = tokio::time::Instant::now() + Duration::from_millis(1500);
     loop {
         let event = tokio::time::timeout_at(deadline, rx.next())
@@ -171,6 +273,12 @@ async fn request_switch(
 }
 
 pub async fn run(args: SwitchArgs) -> Result<(), String> {
+    if args.to.is_some() && args.key.is_some() {
+        return Err("use either --to or --key, not both.".to_string());
+    }
+    if let Some(key) = args.key.as_deref() {
+        normalize_key(key)?;
+    }
     let (mut rx, mut tx) = tokio::time::timeout(
         Duration::from_millis(800),
         connect_async(Some(Duration::from_millis(500))),
@@ -178,7 +286,7 @@ pub async fn run(args: SwitchArgs) -> Result<(), String> {
     .await
     .map_err(|_| "Lan Mouse service did not answer.".to_string())?
     .map_err(|e| format!("could not connect: {e} - is the Lan Mouse service running?"))?;
-    let (ok, to, message) = request_switch(&mut rx, &mut tx).await?;
+    let (ok, to, message) = request_switch(&mut rx, &mut tx, &args).await?;
     if args.json {
         println!(
             "{}",
@@ -209,11 +317,89 @@ mod tests {
     }
 
     #[test]
-    fn switch_chord_needs_super_alt_and_f2() {
+    fn switch_chord_needs_super_alt_and_an_f_key() {
         assert!(switch_chord_pressed(true, true, true));
         assert!(!switch_chord_pressed(false, true, true));
         assert!(!switch_chord_pressed(true, false, true));
         assert!(!switch_chord_pressed(true, true, false));
+        assert_eq!(
+            key_from_scancode(input_event::scancode::Linux::KeyF1 as u32),
+            Some("f1")
+        );
+        assert_eq!(
+            key_from_scancode(input_event::scancode::Linux::KeyF2 as u32),
+            Some("f2")
+        );
+        assert_eq!(
+            key_from_scancode(input_event::scancode::Linux::KeyF3 as u32),
+            Some("f3")
+        );
+        assert_eq!(
+            key_from_scancode(input_event::scancode::Linux::KeyF4 as u32),
+            None
+        );
+        assert_eq!(normalize_key("F2").unwrap(), "f2");
+        assert!(normalize_key("f4").is_err());
+    }
+
+    #[test]
+    fn key_slots_pick_explicit_or_default_peer() {
+        let connected = [
+            (0, "ASUS-TUF-Z790".to_string()),
+            (1, "buffy-legion".to_string()),
+        ];
+        assert_eq!(key_target("f1", None, &connected), Some(KeyTarget::Local));
+        assert_eq!(
+            key_target("f2", None, &connected),
+            Some(KeyTarget::Peer("ASUS-TUF-Z790".into()))
+        );
+        assert_eq!(
+            key_target("f3", None, &connected),
+            Some(KeyTarget::Peer("buffy-legion".into()))
+        );
+        assert_eq!(key_target("f3", None, &connected[..1]), None);
+        assert_eq!(
+            key_target("f1", Some("bindles-alienware-aurorar13"), &connected),
+            Some(KeyTarget::Peer("bindles-alienware-aurorar13".into()))
+        );
+        assert_eq!(
+            key_target("f2", Some("ASUS-TUF-Z790"), &[]),
+            Some(KeyTarget::Peer("ASUS-TUF-Z790".into()))
+        );
+    }
+
+    #[test]
+    fn peer_names_resolve_local_by_name_or_ip() {
+        let clients = vec![
+            (
+                0,
+                "ASUS-TUF-Z790".to_string(),
+                vec!["10.0.0.184".to_string()],
+            ),
+            (
+                1,
+                "buffy-legion".to_string(),
+                vec!["10.0.0.200".to_string()],
+            ),
+        ];
+        let local = "bindles-alienware-aurorar13";
+        assert_eq!(
+            resolve_peer("bindles-alienware-aurorar13", local, &clients),
+            SwitchTarget::Local
+        );
+        assert_eq!(resolve_peer("this", local, &clients), SwitchTarget::Local);
+        assert_eq!(
+            resolve_peer("asus-tuf-z790", local, &clients),
+            SwitchTarget::Client(0)
+        );
+        assert_eq!(
+            resolve_peer("10.0.0.200", local, &clients),
+            SwitchTarget::Client(1)
+        );
+        assert_eq!(
+            resolve_peer("missing-pc", local, &clients),
+            SwitchTarget::NotFound
+        );
     }
 
     #[test]

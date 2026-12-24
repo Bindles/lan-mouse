@@ -19,7 +19,7 @@ pub(crate) fn set_f1_listener(listener: Option<Box<dyn Fn(bool) + Send + Sync>>)
     event_thread::set_f1_listener(listener);
 }
 
-pub(crate) fn set_switch_listener(listener: Option<Box<dyn Fn() + Send + Sync>>) {
+pub(crate) fn set_switch_listener(listener: Option<Box<dyn Fn(&'static str) + Send + Sync>>) {
     event_thread::set_switch_listener(listener);
 }
 

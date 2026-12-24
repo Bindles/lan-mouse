@@ -107,6 +107,15 @@ struct ConfigToml {
     file_auto_limit_mb: Option<u64>,
     /// where received files are stored (default: Downloads/Lan Mouse)
     download_dir: Option<PathBuf>,
+    /// map Super+Alt+F1/F2/F3 to a PC name or IP; a matching local hostname
+    /// means "come back to this PC"
+    switch_keys: Option<Vec<TomlSwitchKey>>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Eq, PartialEq)]
+struct TomlSwitchKey {
+    key: String,
+    peer: String,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Eq, PartialEq)]
@@ -761,6 +770,16 @@ impl Config {
             .and_then(|c| c.download_dir.clone())
     }
 
+    /// PC mapped to a switch key (`f1`, `f2`, `f3`) in `switch_keys`
+    pub fn switch_key_peer(&self, key: &str) -> Option<String> {
+        switch_peer_for(
+            self.config_toml
+                .as_ref()
+                .and_then(|config| config.switch_keys.as_deref()),
+            key,
+        )
+    }
+
     /// release bind for returning control to the host
     pub fn release_bind(&self) -> Vec<scancode::Linux> {
         self.config_toml
@@ -855,6 +874,15 @@ fn enabled_by_default_opt(value: Option<bool>) -> bool {
     value.unwrap_or(false)
 }
 
+fn switch_peer_for(switch_keys: Option<&[TomlSwitchKey]>, key: &str) -> Option<String> {
+    let key = key.trim();
+    switch_keys?
+        .iter()
+        .find(|mapping| mapping.key.trim().eq_ignore_ascii_case(key))
+        .map(|mapping| mapping.peer.trim().to_string())
+        .filter(|peer| !peer.is_empty())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -894,6 +922,31 @@ mod tests {
             enter_hook: None,
             leave_hook: None,
         }
+    }
+
+    #[test]
+    fn switch_keys_map_f1_f2_f3_to_pcs() {
+        let parsed: ConfigToml = toml::from_str(
+            r#"
+            switch_keys = [
+              { key = "f1", peer = "bindles-alienware-aurorar13" },
+              { key = "F2", peer = "ASUS-TUF-Z790" },
+              { key = "f3", peer = "buffy-legion" },
+            ]
+            "#,
+        )
+        .unwrap();
+        let keys = parsed.switch_keys.as_deref();
+        assert_eq!(
+            switch_peer_for(keys, "F1").as_deref(),
+            Some("bindles-alienware-aurorar13")
+        );
+        assert_eq!(
+            switch_peer_for(keys, "f2").as_deref(),
+            Some("ASUS-TUF-Z790")
+        );
+        assert_eq!(switch_peer_for(keys, "f3").as_deref(), Some("buffy-legion"));
+        assert_eq!(switch_peer_for(keys, "f4"), None);
     }
 
     #[test]

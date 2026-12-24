@@ -372,7 +372,9 @@ async fn do_capture(
 /// After releasing an activation, ignore new activations briefly. The pointer
 /// rests on the edge right after crossing, so queued barrier signals from that
 /// push must be released without starting another capture.
-const PORTAL_HANDOVER_GRACE: Duration = Duration::from_millis(600);
+/// Short window for repeated portal activations from one push. Keep it small:
+/// returning to the edge right after a switch must work without a second push.
+const PORTAL_HANDOVER_GRACE: Duration = Duration::from_millis(150);
 
 struct ActiveActivation {
     activated: Activated,

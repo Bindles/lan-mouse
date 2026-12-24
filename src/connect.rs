@@ -42,7 +42,9 @@ pub(crate) enum LanMouseConnectionError {
     Timeout,
 }
 
-const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
+/// Keep one failed attempt short so a peer that is restarting is picked up
+/// again quickly instead of stalling edge capture for 5 s at a time.
+const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
 const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
 /// Cap the reconnect delay low enough that a restarted peer is picked up
 /// again within a few seconds without user input.

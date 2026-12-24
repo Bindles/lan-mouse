@@ -370,37 +370,123 @@ impl Service {
             FrontendRequest::PublishEvent(event) => {
                 self.notify_frontend(FrontendEvent::Stream(event));
             }
-            FrontendRequest::SwitchClient => self.switch_client(),
+            FrontendRequest::SwitchClient { key, to } => self.switch_request(key, to),
         }
     }
 
-    /// Super+Alt+F2 / `lan-mouse switch`: go back to this PC when controlling
-    /// a peer, otherwise start controlling the next connected active peer.
-    fn switch_client(&mut self) {
+    /// Per-PC switch (`lan-mouse switch --to <peer>` or `--key f1..f3`) and
+    /// Super+Alt+F1/F2/F3. With no target, cycles through connected peers or
+    /// comes back here when controlling a peer.
+    fn switch_request(&mut self, key: Option<String>, to: Option<String>) {
         if self.game_mode {
-            let message = "Game mode is on. Switch is off.".to_string();
-            log::info!("quick switch: {message}");
-            self.notify_frontend(FrontendEvent::SwitchResult {
-                ok: false,
-                to: None,
-                message,
-            });
+            self.refuse_switch("Game mode is on. Switch is off.");
+            return;
+        }
+        if key.is_some() && to.is_some() {
+            self.refuse_switch("Use either a switch key or a target PC, not both.");
+            return;
+        }
+        let local = crate::handoff::local_name();
+        if let Some(key) = key {
+            self.switch_key(&key, &local);
+            return;
+        }
+        if let Some(to) = to {
+            let to = to.trim().to_string();
+            if crate::switch::normalize_key(&to).is_ok() {
+                self.switch_key(&to, &local);
+            } else {
+                self.switch_to_peer(&to, &local);
+            }
             return;
         }
         if self.active_capture_client.is_some() {
-            let local = crate::handoff::local_name();
-            let message = format!("Back on {local}");
-            self.switching_back = true;
-            self.pending_switch = None;
-            self.capture.release();
-            self.notify_frontend(FrontendEvent::SwitchResult {
-                ok: true,
-                to: Some(local),
-                message,
-            });
+            self.switch_to_local(&local);
             return;
         }
         let candidates: Vec<ClientHandle> = self
+            .connected_peers()
+            .into_iter()
+            .map(|(handle, _)| handle)
+            .collect();
+        let Some(target) = crate::switch::next_connected(&candidates, self.last_switch_target)
+        else {
+            self.refuse_switch("No other PC is connected.");
+            return;
+        };
+        self.begin_switch_to(target);
+    }
+
+    fn switch_key(&mut self, key: &str, local: &str) {
+        let key = match crate::switch::normalize_key(key) {
+            Ok(key) => key,
+            Err(message) => {
+                self.refuse_switch(&message);
+                return;
+            }
+        };
+        let configured = self.config.switch_key_peer(&key);
+        let connected = self.connected_peers();
+        let Some(target) = crate::switch::key_target(&key, configured.as_deref(), &connected)
+        else {
+            self.refuse_switch(&format!(
+                "No connected PC is set for {}.",
+                key.to_uppercase()
+            ));
+            return;
+        };
+        match target {
+            crate::switch::KeyTarget::Local => self.switch_to_local(local),
+            crate::switch::KeyTarget::Peer(peer) => self.switch_to_peer(&peer, local),
+        }
+    }
+
+    fn switch_to_local(&mut self, local: &str) {
+        if self.active_capture_client.is_some() {
+            self.switching_back = true;
+            self.pending_switch = None;
+            self.capture.release();
+            self.send_switch_result(true, Some(local.to_string()), format!("Back on {local}"));
+        } else {
+            self.send_switch_result(true, Some(local.to_string()), format!("Already on {local}"));
+        }
+    }
+
+    fn switch_to_peer(&mut self, peer: &str, local: &str) {
+        let clients = self.peers_for_lookup();
+        match crate::switch::resolve_peer(peer, local, &clients) {
+            crate::switch::SwitchTarget::Local => self.switch_to_local(local),
+            crate::switch::SwitchTarget::NotFound => {
+                self.refuse_switch(&format!("No PC named `{peer}` is configured."));
+            }
+            crate::switch::SwitchTarget::Client(handle) => {
+                let name = self.client_label(handle);
+                let Some((_, state)) = self.client_manager.get_state(handle) else {
+                    self.refuse_switch(&format!("No PC named `{peer}` is configured."));
+                    return;
+                };
+                if !state.active {
+                    self.refuse_switch(&format!("{name} is not active."));
+                    return;
+                }
+                let connected = state.alive
+                    || state.active_addr.is_some()
+                    || self.connection.is_connected(handle);
+                if !connected {
+                    self.refuse_switch(&format!("{name} is not connected."));
+                    return;
+                }
+                if self.active_capture_client == Some(handle) {
+                    self.send_switch_result(true, Some(name.clone()), format!("Already on {name}"));
+                    return;
+                }
+                self.begin_switch_to(handle);
+            }
+        }
+    }
+
+    fn connected_peers(&self) -> Vec<(ClientHandle, String)> {
+        let mut peers: Vec<(ClientHandle, String)> = self
             .client_manager
             .get_client_states()
             .into_iter()
@@ -410,31 +496,56 @@ impl Service {
                         || state.active_addr.is_some()
                         || self.connection.is_connected(*handle))
             })
-            .map(|(handle, _, _)| handle)
+            .map(|(handle, _, _)| (handle, self.client_label(handle)))
             .collect();
-        let Some(target) = crate::switch::next_connected(&candidates, self.last_switch_target)
-        else {
-            let message = "No other PC is connected.".to_string();
-            log::info!("quick switch: {message}");
-            self.notify_frontend(FrontendEvent::SwitchResult {
-                ok: false,
-                to: None,
-                message,
-            });
-            return;
-        };
+        peers.sort_by_key(|(handle, _)| *handle);
+        peers
+    }
+
+    fn peers_for_lookup(&self) -> Vec<(ClientHandle, String, Vec<String>)> {
+        self.client_manager
+            .get_client_states()
+            .into_iter()
+            .map(|(handle, config, state)| {
+                let mut names: Vec<String> = self
+                    .client_manager
+                    .get_ips(handle)
+                    .unwrap_or_default()
+                    .iter()
+                    .map(ToString::to_string)
+                    .collect();
+                if let Some(addr) = state.active_addr {
+                    names.push(addr.ip().to_string());
+                }
+                let hostname = config.hostname.unwrap_or_default();
+                (handle, hostname, names)
+            })
+            .collect()
+    }
+
+    fn begin_switch_to(&mut self, target: ClientHandle) {
         let name = self.client_label(target);
         let message = format!("Moving to {name}");
         self.last_switch_target = Some(target);
         self.pending_switch = Some(target);
         self.switching_back = false;
         self.capture.start_client(target);
-        log::info!("quick switch: {message}");
+        self.send_switch_result(true, Some(name), message);
+    }
+
+    fn refuse_switch(&mut self, message: &str) {
+        log::info!("quick switch: refused: {message}");
+        crate::extras::notify("Lan Mouse", message);
         self.notify_frontend(FrontendEvent::SwitchResult {
-            ok: true,
-            to: Some(name),
-            message,
+            ok: false,
+            to: None,
+            message: message.to_string(),
         });
+    }
+
+    fn send_switch_result(&mut self, ok: bool, to: Option<String>, message: String) {
+        log::info!("quick switch: {message}");
+        self.notify_frontend(FrontendEvent::SwitchResult { ok, to, message });
     }
 
     fn client_label(&self, handle: ClientHandle) -> String {
@@ -589,7 +700,7 @@ impl Service {
                     // sitting on that surface when a new Enter arrives, so
                     // releasing the previous grab re-emits wl_pointer.enter
                     // and would immediately bounce the peer back.
-                    const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(300);
+                    const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(150);
                     if incoming.last_entered.elapsed() < RETURN_BARRIER_GRACE {
                         log::info!(
                             "ignoring return barrier for {} (entered {:.0}ms ago)",
@@ -633,6 +744,11 @@ impl Service {
                 if self.active_capture_client == Some(handle) {
                     self.active_capture_client = None;
                 }
+                if let Some(ips) = self.client_manager.get_ips(handle) {
+                    for ip in ips {
+                        self.emulation.note_outgoing_leave(ip);
+                    }
+                }
                 if self.switching_back {
                     self.switching_back = false;
                     let local = crate::handoff::local_name();
@@ -643,7 +759,7 @@ impl Service {
                 write_capture_state(false);
                 self.spawn_hook_command(handle, HookKind::Leave);
             }
-            ICaptureEvent::SwitchRequested => self.switch_client(),
+            ICaptureEvent::SwitchRequested(key) => self.switch_request(Some(key), None),
         }
     }
 

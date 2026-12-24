@@ -36,10 +36,11 @@ pub fn set_f1_listener(listener: Option<Box<dyn Fn(bool) + Send + Sync>>) {
     windows::set_f1_listener(listener);
 }
 
-/// Windows: listen for the physical Super+Alt+F2 switch hotkey. The callback
-/// runs on the keyboard hook thread and must not block.
+/// Windows: listen for the physical Super+Alt+F1/F2/F3 switch hotkeys. The
+/// callback gets `"f1"`, `"f2"` or `"f3"`, runs on the keyboard hook thread
+/// and must not block.
 #[cfg(windows)]
-pub fn set_switch_listener(listener: Option<Box<dyn Fn() + Send + Sync>>) {
+pub fn set_switch_listener(listener: Option<Box<dyn Fn(&'static str) + Send + Sync>>) {
     windows::set_switch_listener(listener);
 }
 

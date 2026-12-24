@@ -7,7 +7,7 @@ use lan_mouse_proto::{Position, ProtoEvent};
 use local_channel::mpsc::{Receiver, Sender, channel};
 use std::{
     cell::Cell,
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::{IpAddr, SocketAddr},
     rc::Rc,
     time::{Duration, Instant},
@@ -20,12 +20,6 @@ use tokio::{
 /// Silence from a peer before its input control is dropped. Long enough to
 /// survive a short Wi-Fi or peer stall; short enough to release held keys.
 const PEER_STALE_TIMEOUT: Duration = Duration::from_secs(3);
-
-/// Ignore an Enter from a PC we just entered ourselves. Old peers can bounce
-/// their return barrier while the pointer is still arriving, which would hand
-/// control straight back to the other PC. Keep this short: a real move back
-/// within this window must work.
-const OUTGOING_ENTER_GRACE: Duration = Duration::from_millis(300);
 
 /// emulation handling events received from a listener
 pub(crate) struct Emulation {
@@ -80,6 +74,7 @@ enum EmulationRequest {
     Reenable,
     Release(SocketAddr),
     OutgoingEnter(IpAddr),
+    OutgoingLeave(IpAddr),
     ChangePort(u16),
     SetGameMode(bool),
     Terminate,
@@ -122,11 +117,19 @@ impl Emulation {
             .expect("channel closed");
     }
 
-    /// Record that this PC just started controlling `ip`, so an immediate
-    /// bounced Enter from that peer is not accepted as a handover.
+    /// Record that this PC is controlling `ip`, so an Enter from that peer
+    /// while it is still controlled is ignored as a bounce.
     pub(crate) fn note_outgoing_enter(&self, ip: IpAddr) {
         self.request_tx
             .send(EmulationRequest::OutgoingEnter(ip))
+            .expect("channel closed");
+    }
+
+    /// This PC released control of `ip`. A real Enter from `ip` is accepted
+    /// again at once, so a fast return to the edge is not swallowed.
+    pub(crate) fn note_outgoing_leave(&self, ip: IpAddr) {
+        self.request_tx
+            .send(EmulationRequest::OutgoingLeave(ip))
             .expect("channel closed");
     }
 
@@ -167,8 +170,10 @@ struct ListenTask {
     /// repeats `Enter` on every input event until its `Ack` arrives; each
     /// repeat must not nudge the pointer or release capture again.
     enter_gate: EnterGate,
-    /// Peers this PC recently entered (outgoing capture), keyed by IP.
-    outgoing_entered: HashMap<IpAddr, Instant>,
+    /// Peers this PC currently controls (outgoing capture), keyed by IP.
+    /// Enters from these peers are bounces, not handovers, until this PC
+    /// releases capture. A time window would swallow a real fast return.
+    outgoing_entered: HashSet<IpAddr>,
     /// game mode refuses control from other PCs
     game_mode: bool,
 }
@@ -207,18 +212,14 @@ enum EnterDecision {
 fn decide_enter(
     game_mode: bool,
     gate: &mut EnterGate,
-    outgoing_entered: &HashMap<IpAddr, Instant>,
-    now: Instant,
+    outgoing_entered: &HashSet<IpAddr>,
     addr: SocketAddr,
     pos: lan_mouse_ipc::Position,
 ) -> EnterDecision {
     if game_mode {
         gate.leave(addr);
         EnterDecision::Locked
-    } else if outgoing_entered
-        .get(&addr.ip())
-        .is_some_and(|t| now.saturating_duration_since(*t) < OUTGOING_ENTER_GRACE)
-    {
+    } else if outgoing_entered.contains(&addr.ip()) {
         gate.leave(addr);
         EnterDecision::Bounced
     } else if gate.enter(addr, pos) {
@@ -248,15 +249,10 @@ impl ListenTask {
                                     // get another Ack. In game mode the peer gets
                                     // an immediate Leave so control stays on its PC.
                                     let ipc_pos = to_ipc_pos(pos);
-                                    let outgoing = self
-                                        .outgoing_entered
-                                        .get(&addr.ip())
-                                        .map(|t| t.elapsed());
                                     match decide_enter(
                                         self.game_mode,
                                         &mut self.enter_gate,
                                         &self.outgoing_entered,
-                                        Instant::now(),
                                         addr,
                                         ipc_pos,
                                     ) {
@@ -267,9 +263,8 @@ impl ListenTask {
                                         }
                                         EnterDecision::Bounced => {
                                             log::info!(
-                                                "ignoring bounced Enter from {addr} (entered {} {:.0}ms ago)",
-                                                addr.ip(),
-                                                outgoing.map(|d| d.as_secs_f64() * 1000.0).unwrap_or(0.0)
+                                                "ignoring bounced Enter from {addr}: this PC still controls {}",
+                                                addr.ip()
                                             );
                                             self.emulation_proxy.remove(addr);
                                             self.listener.reply(addr, ProtoEvent::Leave(0)).await;
@@ -308,6 +303,10 @@ impl ListenTask {
                                 self.enter_gate.leave(addr);
                                 self.emulation_proxy.remove(addr);
                                 self.listener.reply(addr, ProtoEvent::Ack(0)).await;
+                                // The source ended its control. Remove its return
+                                // barrier now, so this PC can go back across that
+                                // edge without the old barrier sending Leave.
+                                self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
                             }
                             // handled below through ListenEvent::Closed
                             ProtoEvent::Input(event) => {
@@ -359,7 +358,10 @@ impl ListenTask {
                     // notify the other end that we hit a barrier (should release capture)
                     EmulationRequest::Release(addr) => self.listener.reply(addr, ProtoEvent::Leave(0)).await,
                     EmulationRequest::OutgoingEnter(ip) => {
-                        self.outgoing_entered.insert(ip, Instant::now());
+                        self.outgoing_entered.insert(ip);
+                    }
+                    EmulationRequest::OutgoingLeave(ip) => {
+                        self.outgoing_entered.remove(&ip);
                     }
                     EmulationRequest::ChangePort(port) => {
                         self.listener.request_port_change(port);
@@ -382,8 +384,6 @@ impl ListenTask {
                     EmulationRequest::Terminate => break,
                 },
                 _ = interval.tick() => {
-                    self.outgoing_entered
-                        .retain(|_, t| t.elapsed() < OUTGOING_ENTER_GRACE);
                     let stale: Vec<SocketAddr> = last_response
                         .iter()
                         .filter(|(_, instant)| instant.elapsed() > PEER_STALE_TIMEOUT)
@@ -656,53 +656,69 @@ mod tests {
         use lan_mouse_ipc::Position as IpcPosition;
         let addr: SocketAddr = "10.0.0.184:62479".parse().unwrap();
         let mut gate = EnterGate::default();
-        let outgoing = HashMap::new();
-        let now = Instant::now();
+        let outgoing = HashSet::new();
         assert_eq!(
-            decide_enter(true, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(true, &mut gate, &outgoing, addr, IpcPosition::Left),
             EnterDecision::Locked
         );
         assert_eq!(
-            decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(false, &mut gate, &outgoing, addr, IpcPosition::Left),
             EnterDecision::Enter
         );
         assert!(gate.active.contains_key(&addr));
         assert_eq!(
-            decide_enter(true, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(true, &mut gate, &outgoing, addr, IpcPosition::Left),
             EnterDecision::Locked
         );
         assert!(!gate.active.contains_key(&addr));
         assert_eq!(
-            decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(false, &mut gate, &outgoing, addr, IpcPosition::Left),
             EnterDecision::Enter
         );
         assert_eq!(
-            decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(false, &mut gate, &outgoing, addr, IpcPosition::Left),
             EnterDecision::Duplicate
         );
     }
 
     #[test]
-    fn bounced_enter_is_ignored_during_outgoing_handover() {
+    fn bounced_enter_is_ignored_while_this_pc_controls_the_peer() {
         use lan_mouse_ipc::Position as IpcPosition;
         let addr: SocketAddr = "10.0.0.184:62479".parse().unwrap();
         let other: SocketAddr = "10.0.0.168:50000".parse().unwrap();
         let mut gate = EnterGate::default();
-        let now = Instant::now();
-        let mut outgoing = HashMap::new();
-        outgoing.insert(addr.ip(), now - Duration::from_millis(150));
+        let mut outgoing = HashSet::new();
+        outgoing.insert(addr.ip());
         assert_eq!(
-            decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(false, &mut gate, &outgoing, addr, IpcPosition::Left),
             EnterDecision::Bounced
         );
         assert!(!gate.active.contains_key(&addr));
         assert_eq!(
-            decide_enter(false, &mut gate, &outgoing, now, other, IpcPosition::Left),
+            decide_enter(false, &mut gate, &outgoing, other, IpcPosition::Left),
             EnterDecision::Enter
         );
-        outgoing.insert(addr.ip(), now - Duration::from_millis(450));
+    }
+
+    #[test]
+    fn fast_return_to_left_edge_after_switch_is_not_swallowed() {
+        use lan_mouse_ipc::Position as IpcPosition;
+        let asus: SocketAddr = "10.0.0.184:62479".parse().unwrap();
+        let mut gate = EnterGate::default();
+        let mut outgoing = HashSet::new();
+        // Alienware switched to ASUS, so control is active at first.
+        outgoing.insert(asus.ip());
         assert_eq!(
-            decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
+            decide_enter(false, &mut gate, &outgoing, asus, IpcPosition::Left),
+            EnterDecision::Bounced
+        );
+        // ASUS return barrier sends Leave; Alienware releases at once.
+        outgoing.remove(&asus.ip());
+        gate.leave(asus);
+        // Coming back left right after the switch must be accepted, with no
+        // time window left over from the switch.
+        assert_eq!(
+            decide_enter(false, &mut gate, &outgoing, asus, IpcPosition::Left),
             EnterDecision::Enter
         );
     }

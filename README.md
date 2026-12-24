@@ -383,7 +383,15 @@ the gtk frontend (see conditional compilation).
 - **Tap F1**: open **Options** on Linux and Windows. There you can turn **Game mode** (lock the mouse and keyboard to this PC until you turn it off) or **Window handoff / Transfer mode** (file drag, desk messages, the phone page and window handoff) on or off. Both show OFF by default. Clipboard sync is always on and is not toggled there. F1 never cycles or toggles handoff; it only opens Options. Turning window handoff on asks a second yes/no question with **Turn on window handoff**, and Cancel is the default. On Linux the panel also changes drag process settings (JPEG quality, frames per second, allowed apps) and opens Advanced settings, the key sheet or Command Center. On Windows it is a small native dialog: Yes = Game mode, No = Window handoff and Transfer mode (asks to confirm when turning on), Cancel = close.
 - **F1 + drag window**: hold F1 and push an allowed window to the facing edge to send it. After a drag, releasing F1 does not open Options. This only works while Transfer mode is on for the session.
 - **SUPER + F1**: open the key sheet (`lan-mouse keys`; use `lan-mouse keys --print` in a terminal).
-- **SUPER + ALT + F2**: move the mouse to the next connected PC at once, or back to this PC when controlling another PC (`lan-mouse switch`). The other PC keeps its last cursor position. A small note and a log line name the PC. On Hyprland add `o.bind("SUPER + ALT + F2", "Lan Mouse: next PC", "/home/<user>/.local/bin/lan-mouse switch")` to the Hyprland bindings. On Windows the mouse daemon catches the chord itself; rebuild that PC to use it.
+- **SUPER + ALT + F1 / F2 / F3**: switch to one PC per key. F1 comes back to this PC, F2 goes to the first connected PC, F3 goes to the second by default. Map each key to a PC in `config.toml`; the local hostname (or `this`) means "come back here":
+  ```toml
+  switch_keys = [
+    { key = "f1", peer = "bindles-alienware-aurorar13" },
+    { key = "f2", peer = "ASUS-TUF-Z790" },
+    { key = "f3", peer = "buffy-legion" },
+  ]
+  ```
+  `lan-mouse switch --key f2` uses the same slots, `lan-mouse switch --to ASUS-TUF-Z790` targets one PC by hostname or IP, and plain `lan-mouse switch` still cycles through connected PCs (or comes back here when controlling one). The target PC keeps its last cursor position. If the PC is not configured, not active, not connected, or Game mode is on, the switch is refused with a short note and exit status 1. On Hyprland register all three: `o.bind("SUPER + ALT + F1", "Lan Mouse: this PC", "/home/<user>/.local/bin/lan-mouse switch --key f1")`, and the same for `F2` with `--key f2` and `F3` with `--key f3`. On Windows the mouse daemon catches the three chords itself; rebuild that PC to use them.
 - Window handoff starts only with F1 held, only after you confirmed Transfer mode on for the session, and only after the other PC answers. A plain edge drag keeps the window on this PC. Windows never sends a dragged window automatically. Reconnect does not turn Transfer mode or Game mode on.
 
 ### Options panel (Linux)

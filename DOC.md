@@ -31,14 +31,22 @@ launcher (Linux desktop entry; Windows Desktop and Start Menu shortcut), keeps
 Linux login start enabled, and only starts the handoff service/daemon when
 Transfer mode is on for this session.
 
-Super+Alt+F2 is the quick switch chord (`lan-mouse switch`). It moves the
-mouse to the next connected PC at once (at the position where the cursor was
-last left on that PC), or back to this PC while controlling another PC. On
-Linux the Hyprland binding calls `lan-mouse switch`; while input is captured,
-the capture task catches the chord itself because Hyprland shortcuts are
-inhibited. On Windows the keyboard hook catches it before capture, and ignores
-injected keys from the other PC. Game mode refuses the switch. The daemon logs
-and shows a short note with the PC name.
+Super+Alt+F1/F2/F3 are the quick switch chords: one PC per key, not a cycle.
+`switch_keys` in `config.toml` maps each key to a peer hostname or IP; a local
+hostname (or `this`) means "come back to this PC". With no mapping, F1 is this
+PC, F2 is the first connected peer and F3 the second, ordered by client
+handle. `lan-mouse switch --key f1|f2|f3` uses the same slots,
+`lan-mouse switch --to <peer>` targets one PC by hostname or IP, and plain
+`lan-mouse switch` cycles through connected PCs (or comes back here while
+controlling one). A switch moves the mouse at once to the position where the
+cursor was last left on that PC, and releasing control before starting the next
+PC lets the old return barrier go away. On Linux the Hyprland bindings call
+`lan-mouse switch --key f1|f2|f3`; while input is captured, the capture task
+catches the chord itself because Hyprland shortcuts are inhibited. On Windows
+the keyboard hook catches F1/F2/F3 before capture, and ignores injected keys
+from the other PC. Game mode, an unknown PC, an inactive PC or a disconnected
+PC refuses the switch with a short note, a log line and exit status 1. The
+daemon logs and shows a short note with the PC name.
 
 F1 works on both PCs while the mouse daemon runs. On Linux the Hyprland
 binding calls `lan-mouse hotkey f1 down|up`. On Windows the mouse daemon

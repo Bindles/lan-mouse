@@ -45,8 +45,8 @@ pub(crate) enum ICaptureEvent {
     /// remote `Leave`, explicit `Release` request, send
     /// failure, or destroy of the active capture).
     ClientLeft(u64),
-    /// The local Super+Alt+F2 chord was pressed while capturing input.
-    SwitchRequested,
+    /// A local Super+Alt+F1/F2/F3 chord was pressed while capturing input.
+    SwitchRequested(String),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,7 +95,6 @@ impl Capture {
             event_tx,
             request_rx,
             release_bind: Rc::new(RefCell::new(release_bind)),
-            released_at: None,
             game_mode: false,
             state: Default::default(),
             waiting_since: None,
@@ -198,7 +197,6 @@ struct CaptureTask {
     conn: LanMouseConnection,
     event_tx: Sender<ICaptureEvent>,
     release_bind: Rc<RefCell<Vec<scancode::Linux>>>,
-    released_at: Option<Instant>,
     /// game mode removes all edge barriers until it is turned off
     game_mode: bool,
     request_rx: Receiver<CaptureRequest>,
@@ -211,11 +209,6 @@ struct CaptureTask {
     /// debounce for the Super+Alt+F2 switch chord while input is captured
     last_switch_hotkey: Option<Instant>,
 }
-
-/// After control is handed over, the cursor rests on the edge it just
-/// crossed, so any jitter would hit the barrier and bounce control straight
-/// back. Barrier hits within this time after a release are ignored.
-const HANDOVER_GRACE: Duration = Duration::from_millis(250);
 
 /// How long an armed edge-drop tab keeps blocking pointer capture on its edge.
 /// The handoff watcher refreshes the `lan-mouse-drop` file every ~90 ms while
@@ -231,6 +224,28 @@ const LEFT_ARM_MAX_AGE: Duration = Duration::from_millis(1500);
 enum CaptureBlock {
     LeftHeld,
     DropTab,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum EdgePriority {
+    /// a normal outgoing client capture on this edge
+    Outgoing,
+    /// the return barrier of an incoming peer: release and ask the peer to leave
+    ReturnBarrier,
+    /// a client capture shares the edge with an incoming return barrier
+    DropOutgoing,
+}
+
+/// Decides what an edge activation means when a client capture and an incoming
+/// return barrier sit on the same edge. The return barrier must win; otherwise
+/// this PC sends both Enter (outgoing capture) and Leave (return barrier) to
+/// the controlling peer, which releases and bounces in a loop.
+fn edge_priority(capture_type: Option<CaptureType>, has_incoming_barrier: bool) -> EdgePriority {
+    match (capture_type, has_incoming_barrier) {
+        (Some(CaptureType::EnterOnly), _) => EdgePriority::ReturnBarrier,
+        (Some(CaptureType::Default), true) => EdgePriority::DropOutgoing,
+        _ => EdgePriority::Outgoing,
+    }
 }
 
 fn capture_block_for(
@@ -293,12 +308,6 @@ impl CaptureTask {
 
     fn remove_capture(&mut self, handle: CaptureHandle) {
         self.captures.retain(|&(h, ..)| handle != h);
-    }
-
-    fn is_default_capture_at(&self, pos: Position) -> bool {
-        self.captures
-            .iter()
-            .any(|&(_, p, t)| p == pos && t == CaptureType::Default)
     }
 
     fn get_pos(&self, handle: CaptureHandle) -> Option<Position> {
@@ -492,6 +501,11 @@ impl CaptureTask {
                             log::warn!("quick switch: capture handle {h} has no position");
                             continue;
                         };
+                        if self.active_client.is_some() {
+                            // Moving straight from one peer to another: leave the
+                            // old peer before starting the new target.
+                            self.release_capture(capture).await?;
+                        }
                         let started = capture.start(h).await?;
                         if !started {
                             #[cfg(target_os = "linux")]
@@ -534,7 +548,6 @@ impl CaptureTask {
             for &(h, p, _) in &captures {
                 capture.create(h, p).await?;
             }
-            self.released_at = Some(Instant::now());
             log::info!("game mode off: restored {} edge capture(s)", captures.len());
         }
         Ok(())
@@ -556,12 +569,12 @@ impl CaptureTask {
             return Ok(());
         }
 
-        // Super+Alt+F2 switches PCs while input is captured. The compositor
-        // shortcut inhibitor hides this chord from Hyprland during capture.
+        // Super+Alt+F1/F2/F3 switch PCs while input is captured. The
+        // compositor shortcut inhibitor hides these chords from Hyprland.
         if let CaptureEvent::Input(Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. })) =
             &event
         {
-            if *key == scancode::Linux::KeyF2 as u32 {
+            if let Some(slot) = crate::switch::key_from_scancode(*key) {
                 let meta = capture.keys_pressed(&[scancode::Linux::KeyLeftMeta]);
                 let alt = capture.keys_pressed(&[scancode::Linux::KeyLeftAlt])
                     || capture.keys_pressed(&[scancode::Linux::KeyRightalt]);
@@ -573,7 +586,7 @@ impl CaptureTask {
                         self.last_switch_hotkey = Some(Instant::now());
                         self.pending_input.clear();
                         self.event_tx
-                            .send(ICaptureEvent::SwitchRequested)
+                            .send(ICaptureEvent::SwitchRequested(slot.to_string()))
                             .expect("channel closed");
                     }
                     return Ok(());
@@ -591,15 +604,6 @@ impl CaptureTask {
             return self.release_capture(capture).await;
         }
 
-        if Some(handle) != self.active_client
-            && self
-                .released_at
-                .is_some_and(|t| t.elapsed() < HANDOVER_GRACE)
-        {
-            log::debug!("releasing capture: within handover grace period");
-            return capture.release().await;
-        }
-
         if event == CaptureEvent::Begin {
             self.event_tx
                 .send(ICaptureEvent::CaptureBegin(handle))
@@ -612,16 +616,27 @@ impl CaptureTask {
             return Ok(());
         };
 
-        // enter only capture (for incoming connections)
-        if self.get_type(handle) == Some(CaptureType::EnterOnly) {
-            // if there is no active outgoing connection at the current capture,
-            // we release the capture
-            if !self.is_default_capture_at(pos) {
-                log::info!("releasing capture: no active client at this position");
-                capture.release().await?;
+        let has_incoming_barrier = self
+            .captures
+            .iter()
+            .any(|(_, p, t)| *p == pos && *t == CaptureType::EnterOnly);
+        match edge_priority(self.get_type(handle), has_incoming_barrier) {
+            EdgePriority::ReturnBarrier => {
+                // Return barrier for a peer controlling this PC. Always release
+                // the local activation; Service decides whether to send Leave.
+                self.pending_input.clear();
+                return capture.release().await;
             }
-            // we dont care about events from incoming handles except for releasing the capture
-            return Ok(());
+            EdgePriority::DropOutgoing => {
+                if event == CaptureEvent::Begin {
+                    log::info!(
+                        "capture: return barrier on {pos} wins; not entering client {handle}"
+                    );
+                }
+                self.pending_input.clear();
+                return capture.release().await;
+            }
+            EdgePriority::Outgoing => {}
         }
 
         // A drag (left button held) or the edge drop tab must stay on this PC.
@@ -637,7 +652,6 @@ impl CaptureTask {
                     }
                 }
             }
-            self.released_at = Some(Instant::now());
             self.pending_input.clear();
             return capture.release().await;
         }
@@ -648,7 +662,6 @@ impl CaptureTask {
             if event == CaptureEvent::Begin {
                 log::warn!("capture: peer not connected on {pos}, staying on this PC");
             }
-            self.released_at = Some(Instant::now());
             self.pending_input.clear();
             return capture.release().await;
         }
@@ -719,7 +732,6 @@ impl CaptureTask {
     }
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
-        self.released_at = Some(Instant::now());
         self.waiting_since = None;
 
         self.pending_input.clear();
@@ -838,6 +850,21 @@ impl<T> Drop for DropGuard<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn return_barrier_wins_over_outgoing_capture_on_the_same_left_edge() {
+        use CaptureType::*;
+        assert_eq!(
+            edge_priority(Some(EnterOnly), true),
+            EdgePriority::ReturnBarrier
+        );
+        assert_eq!(
+            edge_priority(Some(Default), true),
+            EdgePriority::DropOutgoing
+        );
+        assert_eq!(edge_priority(Some(Default), false), EdgePriority::Outgoing);
+        assert_eq!(edge_priority(None, true), EdgePriority::Outgoing);
+    }
 
     #[test]
     fn capture_block_respects_left_button_and_fresh_drop_edge() {

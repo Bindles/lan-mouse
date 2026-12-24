@@ -345,8 +345,12 @@ pub enum FrontendRequest {
     CancelTransfer,
     /// publish one stream event (used by the handoff helper)
     PublishEvent(StreamEvent),
-    /// move the pointer to the next connected PC, or back to this PC
-    SwitchClient,
+    /// move the pointer to a PC (`to` name/IP or `key` slot f1..f3),
+    /// or to the next connected PC when both are None
+    SwitchClient {
+        key: Option<String>,
+        to: Option<String>,
+    },
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug, Default, Serialize, Deserialize)]

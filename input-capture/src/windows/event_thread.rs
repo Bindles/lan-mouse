@@ -18,7 +18,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F2, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F2, VK_F3, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN,
+    VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetCursorPos,
@@ -141,7 +142,7 @@ pub(super) fn set_f1_listener(listener: Option<F1Listener>) {
 
 /// Local Super+Alt+F2 listener installed by the Windows daemon. Runs on the
 /// keyboard hook thread, so it only hands off to a channel.
-type SwitchListener = Box<dyn Fn() + Send + Sync>;
+type SwitchListener = Box<dyn Fn(&'static str) + Send + Sync>;
 static SWITCH_LISTENER: Mutex<Option<SwitchListener>> = Mutex::new(None);
 static LAST_SWITCH: Mutex<Option<std::time::Instant>> = Mutex::new(None);
 
@@ -657,38 +658,47 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 }
 
 unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Super+Alt+F2 switches to the next PC (or back to this PC). It works
-    // before capture and while this PC controls the other PC. Injected keys
-    // from the other PC are ignored, so a game on this PC does not trigger it
-    // while the other PC controls this one.
+    // Super+Alt+F1/F2/F3 switch to the mapped PC (F1 = this PC by default).
+    // Works before capture and while this PC controls the other PC. Injected
+    // keys from the other PC are ignored, so a game on this PC does not
+    // trigger it while the other PC controls this one.
     if ncode >= 0 {
         let kb: KBDLLHOOKSTRUCT = unsafe { *(lparam.0 as *const KBDLLHOOKSTRUCT) };
-        if kb.vkCode == VK_F2.0 as u32 && !kb.flags.contains(LLKHF_INJECTED) {
-            let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
-            if down
-                && (key_held(VK_LWIN.0 as i32) || key_held(VK_RWIN.0 as i32))
-                && key_held(VK_MENU.0 as i32)
-            {
-                let fire = LAST_SWITCH
-                    .lock()
-                    .ok()
-                    .map(|mut last| {
-                        let fire = last
-                            .is_none_or(|t| t.elapsed() >= std::time::Duration::from_millis(350));
-                        if fire {
-                            *last = Some(std::time::Instant::now());
-                        }
-                        fire
-                    })
-                    .unwrap_or(false);
-                if fire {
-                    if let Ok(slot) = SWITCH_LISTENER.lock() {
-                        if let Some(listener) = slot.as_ref() {
-                            listener();
+        let slot = match kb.vkCode {
+            v if v == VK_F1.0 as u32 => Some("f1"),
+            v if v == VK_F2.0 as u32 => Some("f2"),
+            v if v == VK_F3.0 as u32 => Some("f3"),
+            _ => None,
+        };
+        if let Some(slot) = slot {
+            if !kb.flags.contains(LLKHF_INJECTED) {
+                let down = wparam.0 == WM_KEYDOWN as usize || wparam.0 == WM_SYSKEYDOWN as usize;
+                if down
+                    && (key_held(VK_LWIN.0 as i32) || key_held(VK_RWIN.0 as i32))
+                    && key_held(VK_MENU.0 as i32)
+                {
+                    let fire = LAST_SWITCH
+                        .lock()
+                        .ok()
+                        .map(|mut last| {
+                            let fire = last.is_none_or(|t| {
+                                t.elapsed() >= std::time::Duration::from_millis(350)
+                            });
+                            if fire {
+                                *last = Some(std::time::Instant::now());
+                            }
+                            fire
+                        })
+                        .unwrap_or(false);
+                    if fire {
+                        if let Ok(slot_guard) = SWITCH_LISTENER.lock() {
+                            if let Some(listener) = slot_guard.as_ref() {
+                                listener(slot);
+                            }
                         }
                     }
+                    return LRESULT(1);
                 }
-                return LRESULT(1);
             }
         }
         // F1 is the Lan Mouse hotkey. Handle it before input capture so it also
