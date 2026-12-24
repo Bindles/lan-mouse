@@ -46,6 +46,10 @@ pub(crate) enum ListenEvent {
     Rejected {
         fingerprint: String,
     },
+    /// The connection from this address closed.
+    Closed {
+        addr: SocketAddr,
+    },
 }
 
 pub(crate) struct LanMouseListener {
@@ -278,12 +282,18 @@ async fn read_loop(
         }
     }
     log::info!("dtls client disconnected {addr:?}");
-    let mut conns = conns.lock().await;
-    if let Some(index) = conns
-        .iter()
-        .position(|(_, current)| Arc::ptr_eq(current, &conn))
-    {
-        conns.remove(index);
+    let still_connected = {
+        let mut conns = conns.lock().await;
+        if let Some(index) = conns
+            .iter()
+            .position(|(_, current)| Arc::ptr_eq(current, &conn))
+        {
+            conns.remove(index);
+        }
+        conns.iter().any(|(a, _)| *a == addr)
+    };
+    if !still_connected {
+        let _ = dtls_tx.send(ListenEvent::Closed { addr });
     }
     Ok(())
 }
@@ -322,6 +332,8 @@ mod tests {
                 ..
             })
         ));
+        // A replacement connection exists for the same address, so closing
+        // the old one must not report the client as gone either.
         assert!(
             rx.recv().await.is_none(),
             "EOF replayed the previous packet"

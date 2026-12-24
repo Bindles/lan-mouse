@@ -44,7 +44,9 @@ pub(crate) enum LanMouseConnectionError {
 
 const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(5);
 const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(30);
+/// Cap the reconnect delay low enough that a restarted peer is picked up
+/// again within a few seconds without user input.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 /// Tolerate short Wi-Fi and peer stalls before dropping the link. Capture
 /// stays active through a brief pause instead of being released.
@@ -566,7 +568,7 @@ mod tests {
                     assert!(connection.send(ProtoEvent::Ping, handle).await.is_err());
                 }
                 let mut previous = query_times.recv().await.unwrap();
-                for delay in [1, 2, 4, 8, 16, 30, 30] {
+                for delay in [1, 2, 4, 5, 5, 5, 5] {
                     let now = query_times.recv().await.unwrap();
                     assert_eq!(now.duration_since(previous), Duration::from_secs(delay));
                     previous = now;
