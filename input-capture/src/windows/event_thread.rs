@@ -22,12 +22,12 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetCursorPos,
-    GetMessageW, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, MSG, MSLLHOOKSTRUCT,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetWindowsHookExW,
-    TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_STYLE, WM_DISPLAYCHANGE, WM_KEYDOWN,
-    WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL,
-    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER,
-    WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WNDPROC,
+    GetMessageW, HOOKPROC, KBDLLHOOKSTRUCT, LLKHF_EXTENDED, LLKHF_INJECTED, LLMHF_INJECTED, MSG,
+    MSLLHOOKSTRUCT, PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetCursorPos,
+    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WH_MOUSE_LL, WINDOW_STYLE,
+    WM_DISPLAYCHANGE, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
+    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_USER, WM_XBUTTONDOWN, WM_XBUTTONUP, WNDCLASSW, WNDPROC,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     DestroyWindow, SetTimer, UnhookWindowsHookEx, WM_TIMER,
@@ -140,8 +140,11 @@ thread_local! {
     static ACTIVE_CLIENT: Cell<Option<Position>> = const { Cell::new(None) };
     /// input event channel
     static EVENT_TX: RefCell<Option<Sender<(Position, CaptureEvent)>>> = const { RefCell::new(None) };
-    /// position of barrier entry
+    /// position of barrier entry, also the last reported cursor position
     static ENTRY_POINT: Cell<(i32, i32)> = const { Cell::new((0, 0)) };
+    /// Cursor position set by the edge recenter, so the move it causes is
+    /// swallowed instead of being sent as pointer motion.
+    static RECENTER_TARGET: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// previous mouse position
     static PREV_POS: Cell<Option<(i32, i32)>> = const { Cell::new(None) };
     /// displays and generation counter
@@ -532,7 +535,74 @@ fn check_client_activation(wparam: WPARAM, lparam: LPARAM) -> bool {
     ret
 }
 
+/// Keep the hardware cursor away from the very edge of the desktop while it
+/// is captured. Windows cannot move the hidden cursor past the screen edge,
+/// so without this the pointer on the other PC stops when the cursor reaches
+/// the edge. Recenter it on its current monitor when it gets close.
+fn recenter_near_edge() {
+    const EDGE_MARGIN: i32 = 8;
+    let Some((x, y)) = cursor_pos() else {
+        return;
+    };
+    let (target, bounds) = DISPLAYS.with_borrow_mut(|(displays, generation)| {
+        update_display_regions(displays, generation);
+        if displays.is_empty() {
+            return (None, None);
+        }
+        let min_x = displays.iter().map(|d| d.left).min().unwrap_or(0);
+        let min_y = displays.iter().map(|d| d.top).min().unwrap_or(0);
+        let max_x = displays.iter().map(|d| d.right).max().unwrap_or(0);
+        let max_y = displays.iter().map(|d| d.bottom).max().unwrap_or(0);
+        let near = x <= min_x + EDGE_MARGIN
+            || x >= max_x - 1 - EDGE_MARGIN
+            || y <= min_y + EDGE_MARGIN
+            || y >= max_y - 1 - EDGE_MARGIN;
+        if !near {
+            return (None, None);
+        }
+        let display = displays
+            .iter()
+            .find(|d| x >= d.left && x < d.right && y >= d.top && y < d.bottom)
+            .or_else(|| displays.first());
+        let target = display.map(|d| ((d.left + d.right) / 2, (d.top + d.bottom) / 2));
+        (target, Some((min_x, min_y, max_x, max_y)))
+    });
+    let _ = bounds;
+    let Some((cx, cy)) = target else {
+        return;
+    };
+    RECENTER_TARGET.set(Some((cx, cy)));
+    // SAFETY: plain cursor move; failure only leaves the cursor where it was.
+    if unsafe { SetCursorPos(cx, cy) }.is_err() {
+        RECENTER_TARGET.set(None);
+        return;
+    }
+    ENTRY_POINT.replace((cx, cy));
+    if let Some((px, py)) = cursor_pos() {
+        PREV_POS.replace(Some((px, py)));
+    }
+}
+
 unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    // Ignore input this PC injected for the other PC. Without this, injected
+    // pointer motion can hit a screen edge and grab control back or bounce.
+    if ncode >= 0 {
+        let mouse = unsafe { *(lparam.0 as *const MSLLHOOKSTRUCT) };
+        if mouse.flags & LLMHF_INJECTED as u32 != 0 {
+            return CallNextHookEx(None, ncode, wparam, lparam);
+        }
+        // Swallow the move caused by recenter_near_edge.
+        if wparam.0 == WM_MOUSEMOVE as usize {
+            if let Some(target) = RECENTER_TARGET.get() {
+                if (mouse.pt.x, mouse.pt.y) == target {
+                    RECENTER_TARGET.set(None);
+                    PREV_POS.replace(Some(target));
+                    return LRESULT(1);
+                }
+            }
+        }
+    }
+
     let active = check_client_activation(wparam, lparam);
 
     /* no client was active */
@@ -544,6 +614,10 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
     let Some(pos) = ACTIVE_CLIENT.get() else {
         return LRESULT(1);
     };
+
+    if wparam.0 == WM_MOUSEMOVE as usize {
+        recenter_near_edge();
+    }
 
     /* convert to lan-mouse event */
     let Some(pointer_event) = to_mouse_event(wparam, lparam) else {
