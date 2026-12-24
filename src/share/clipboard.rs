@@ -335,8 +335,18 @@ pub(crate) fn watch(tx: UnboundedSender<()>) {
         .name("clipboard-watch".into())
         .spawn(move || {
             #[cfg(target_os = "linux")]
-            if wayland::watch(&tx).is_ok() {
-                return;
+            {
+                if wayland::watch(&tx).is_ok() {
+                    return;
+                }
+                // clipboard-rs panics when X11 has no display. Release builds
+                // use panic = "abort", so a headless session would kill the
+                // whole daemon instead of just skipping clipboard watching.
+                let has_x11 = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+                if !has_x11 {
+                    log::warn!("clipboard watcher not started: no Wayland or X11 display");
+                    return;
+                }
             }
 
             let mut watcher = match ClipboardWatcherContext::new() {
