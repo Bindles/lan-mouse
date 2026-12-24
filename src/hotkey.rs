@@ -103,8 +103,10 @@ pub async fn run(args: HotkeyArgs) -> Result<(), String> {
 
 async fn down() {
     let token = nonce();
-    write_flag(F1_DOWN_FILE, &token);
+    // Write the held flag first: `up` treats a press as real once the down
+    // file exists and may run before this process finishes.
     write_flag(F1_HELD_FILE, "1");
+    write_flag(F1_DOWN_FILE, &token);
     remove_flag(F1_FIRED_FILE);
     if left_button_down() {
         // F1 is held during a window drag. Keep the handoff gesture state so
@@ -135,15 +137,24 @@ async fn down() {
 
 async fn up() {
     write_flag(F1_HELD_FILE, "0");
-    let pressed = read_flag(F1_DOWN_FILE);
+    // The press and release processes start at the same time. A quick tap can
+    // run `up` before `down` has written the down file, so wait briefly for it.
+    let mut pressed = read_flag(F1_DOWN_FILE);
+    for _ in 0..25 {
+        if pressed.is_some() {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(20)).await;
+        pressed = read_flag(F1_DOWN_FILE);
+    }
     let fired = read_flag(F1_FIRED_FILE);
     remove_flag(F1_DOWN_FILE);
     remove_flag(F1_FIRED_FILE);
 
     // Release without a matching press (for example after a config reload).
-    if pressed.is_none() {
+    let Some(_) = pressed else {
         return;
-    }
+    };
     let gesture = fired.is_some();
     if release_action(true, gesture, left_button_down()) == ReleaseAction::Options {
         crate::options::spawn_open();
