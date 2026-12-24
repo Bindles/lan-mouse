@@ -793,9 +793,12 @@ fn to_mouse_event(wparam: WPARAM, lparam: LPARAM) -> Option<PointerEvent> {
         }),
         WPARAM(p) if p == WM_MOUSEMOVE as usize => {
             let (x, y) = (mouse_low_level.pt.x, mouse_low_level.pt.y);
+            // Send only the movement since the last event. ENTRY_POINT is
+            // reset to the entry point when capture starts, so it doubles as
+            // the last reported cursor position here.
             let (ex, ey) = ENTRY_POINT.get();
-            let (dx, dy) = (x - ex, y - ey);
-            let (dx, dy) = (dx as f64, dy as f64);
+            ENTRY_POINT.replace((x, y));
+            let (dx, dy) = ((x - ex) as f64, (y - ey) as f64);
             Some(PointerEvent::Motion { time: 0, dx, dy })
         }
         WPARAM(p) if p == WM_MOUSEWHEEL as usize => Some(PointerEvent::AxisDiscrete120 {

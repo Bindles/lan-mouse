@@ -49,7 +49,9 @@ impl Capture for WindowsInputCapture {
 
 impl WindowsInputCapture {
     pub(crate) fn new() -> Self {
-        let (event_tx, event_rx) = channel(10);
+        // A large buffer keeps fast mouse motion from being dropped while
+        // the event is on its way to the daemon.
+        let (event_tx, event_rx) = channel(512);
         let (release_tx, release_rx) = unbounded_channel();
         let event_thread = EventThread::new(event_tx, release_tx);
         Self {

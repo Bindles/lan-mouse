@@ -55,6 +55,9 @@ pub(crate) struct WindowsEmulation {
     held_modifiers: Vec<u32>,
     /// every key currently held down on this machine, as Linux keycodes
     held_keys: HashSet<u32>,
+    /// Fractional pixels left over from the last relative motion. Wayland
+    /// sends fractional deltas; truncating each one drops slow motion.
+    motion_remainder: (f64, f64),
 }
 
 impl WindowsEmulation {
@@ -63,7 +66,22 @@ impl WindowsEmulation {
             repeat_task: None,
             held_modifiers: Vec::new(),
             held_keys: HashSet::new(),
+            motion_remainder: (0.0, 0.0),
         })
+    }
+
+    /// Send relative motion without losing fractional pixels.
+    fn move_pointer(&mut self, dx: f64, dy: f64) {
+        self.motion_remainder.0 += dx;
+        self.motion_remainder.1 += dy;
+        let ix = self.motion_remainder.0.trunc();
+        let iy = self.motion_remainder.1.trunc();
+        if ix == 0.0 && iy == 0.0 {
+            return;
+        }
+        self.motion_remainder.0 -= ix;
+        self.motion_remainder.1 -= iy;
+        rel_mouse(ix as i32, iy as i32);
     }
 
     /// Release every key we injected, including modifiers that were synced
@@ -122,7 +140,7 @@ impl Emulation for WindowsEmulation {
         match event {
             Event::Pointer(pointer_event) => match pointer_event {
                 PointerEvent::Motion { time: _, dx, dy } => {
-                    rel_mouse(dx as i32, dy as i32);
+                    self.move_pointer(dx, dy);
                 }
                 PointerEvent::Button {
                     time: _,
@@ -172,10 +190,12 @@ impl Emulation for WindowsEmulation {
 
     async fn destroy(&mut self, _handle: EmulationHandle) {
         self.release_all_keys();
+        self.motion_remainder = (0.0, 0.0);
     }
 
     async fn terminate(&mut self) {
         self.release_all_keys();
+        self.motion_remainder = (0.0, 0.0);
     }
 }
 
