@@ -4,7 +4,9 @@
 # emulation backends, in separate XDG directories and on ports 14242/14243.
 # It never touches the installed service, the real config or the desktop
 # clipboard (DISPLAY / WAYLAND_DISPLAY are cleared for the test daemons).
-# Checks: startup, peer kill + restart x5, 30 s idle, graceful restart.
+# Checks: startup, peer kill + restart x5, quick-switch keys f1/f2 and refused
+# targets, rapid back-and-forth switches (fast edge crossings), 30 s idle,
+# graceful restart.
 # Usage: scripts/loopback-check.sh [binary]
 set -u
 BIN="${1:-${LAN_MOUSE_BIN:-target/debug/lan-mouse}}"
@@ -73,6 +75,20 @@ wait_disc() {
   return 1
 }
 now_ms() { date +%s%3N; }
+run_cli() {
+  local w=$1; shift
+  XDG_RUNTIME_DIR="$T/$w/run" WAYLAND_DISPLAY= WAYLAND_SOCKET= DISPLAY= HOME="$T/$w" \
+    timeout 5 "$BIN" --config "$T/$w/cfg/config.toml" --cert-path "$T/$w/cert.pem" "$@" 2>/dev/null
+}
+captured() { cat "$T/$1/run/lan-mouse-captured" 2>/dev/null || echo 0; }
+wait_captured() { # w want secs
+  local end=$(( $(date +%s%N) + $3 * 1000000000 ))
+  while [ "$(date +%s%N)" -lt "$end" ]; do
+    [ "$(captured "$1")" = "$2" ] && return 0
+    sleep 0.02
+  done
+  return 1
+}
 
 # First start makes the certificates; then pair both fingerprints.
 write_cfg "$T/a" 14242 14243 00
@@ -89,6 +105,64 @@ if wait_conn a 10 && wait_conn b 10; then
 else
   echo "STARTUP FAILED"
 fi
+
+# --- Quick switch keys ---
+sw_ok=0; sw_fail=0
+if out=$(run_cli a switch --key f2 --json) && echo "$out" | jq -e '.ok == true and .to == "127.0.0.1"' >/dev/null 2>&1; then
+  sw_ok=$((sw_ok+1))
+else
+  sw_fail=$((sw_fail+1)); echo "SWITCH f2 FAILED: $out"
+fi
+if wait_captured a 1 3; then cap_a=yes; else cap_a=no; fi
+if out=$(run_cli a switch --key f1 --json) && echo "$out" | jq -e '.ok == true' >/dev/null 2>&1; then
+  sw_ok=$((sw_ok+1))
+else
+  sw_fail=$((sw_fail+1)); echo "SWITCH f1 FAILED: $out"
+fi
+if wait_captured a 0 3; then cap_b=yes; else cap_b=no; fi
+echo "SWITCH f2/f1: ok=$sw_ok fail=$sw_fail captured_after_f2=$cap_a back_on_local=$cap_b"
+
+# Refused targets: f3 has no second peer, and an unknown PC name.
+if out=$(run_cli a switch --key f3 --json); then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && echo "$out" | jq -e '.ok == false' >/dev/null 2>&1; then f3_refused=yes; else f3_refused=no; fi
+if out=$(run_cli a switch --to no-such-pc --json); then rc=0; else rc=$?; fi
+if [ "$rc" -ne 0 ] && echo "$out" | jq -e '.ok == false' >/dev/null 2>&1; then bad_refused=yes; else bad_refused=no; fi
+echo "SWITCH refused: f3=$f3_refused unknown_pc=$bad_refused"
+
+# --to by peer IP and plain switch back to this PC.
+if out=$(run_cli a switch --to 127.0.0.1 --json) && echo "$out" | jq -e '.ok == true' >/dev/null 2>&1 && wait_captured a 1 3; then
+  to_ok=yes
+else
+  to_ok=no
+fi
+if out=$(run_cli a switch --json) && echo "$out" | jq -e '.ok == true' >/dev/null 2>&1 && wait_captured a 0 3; then
+  cycle_ok=yes
+else
+  cycle_ok=no
+fi
+echo "SWITCH --to 127.0.0.1=$to_ok plain_return=$cycle_ok"
+
+# --- Rapid back-and-forth switch (fast edge crossings) ---
+RAPID=12
+rapid_fail=0
+for i in $(seq 1 $RAPID); do
+  run_cli a switch --key f2 --json >/dev/null 2>&1 || rapid_fail=$((rapid_fail+1))
+  sleep 0.03
+  run_cli a switch --key f1 --json >/dev/null 2>&1 || rapid_fail=$((rapid_fail+1))
+  sleep 0.03
+done
+# Back-to-back with no pause exercises a return to local before the peer capture begins.
+for i in 1 2 3 4 5 6; do
+  run_cli a switch --key f2 --json >/dev/null 2>&1 || rapid_fail=$((rapid_fail+1))
+  run_cli a switch --key f1 --json >/dev/null 2>&1 || rapid_fail=$((rapid_fail+1))
+done
+run_cli a switch --key f1 --json >/dev/null 2>&1
+if wait_captured a 0 4; then settled=yes; else settled=no; fi
+if connected a && connected b; then rapid_conn=yes; else rapid_conn=no; fi
+rapid_enter=$(grep -c "quick switch:" "$T/a/log")
+rapid_left=$(grep -c "leaving client" "$T/a/log")
+rapid_drop=$(grep -c "quick switch: cancelled" "$T/a/log")
+echo "RAPID SWITCH ${RAPID}+6 rounds: failures=$rapid_fail settled_local=$settled connected=$rapid_conn switch_log=$rapid_enter leave_log=$rapid_left cancelled_starts=$rapid_drop"
 
 for i in 1 2 3 4 5; do
   stop_kill b

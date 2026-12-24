@@ -101,6 +101,16 @@ struct Hover {
 /// motion would grab and release the pointer again
 const STRIP_RECAPTURE_INTERVAL: Duration = Duration::from_millis(200);
 
+/// A new barrier strip can land under a pointer that already rests on the
+/// screen edge (for example right after startup). Do not grab then: wait for
+/// a deliberate push against the edge so the daemon does not take control of
+/// a PC at startup.
+const STARTUP_GRAB_GUARD: Duration = Duration::from_millis(300);
+
+fn defer_grab_at_startup(strip_age: Duration) -> bool {
+    strip_age < STARTUP_GRAB_GUARD
+}
+
 /// whether a relative motion pushes against the screen edge at `pos`
 fn pushes_against_edge(pos: Position, dx: f64, dy: f64) -> bool {
     match pos {
@@ -196,6 +206,8 @@ struct Window {
     surface: WlSurface,
     layer_surface: ZwlrLayerSurfaceV1,
     pos: Position,
+    /// when this strip was created, for the startup grab guard
+    created_at: Instant,
 }
 
 impl Window {
@@ -255,6 +267,7 @@ impl Window {
             buffer,
             surface,
             layer_surface,
+            created_at: Instant::now(),
         }
     }
 }
@@ -601,6 +614,11 @@ impl State {
             device.set_shape(hover.serial, Shape::Default);
             device.destroy();
         }
+
+        // Do not keep routing buttons, axis and keys from the strip after the
+        // grab is gone. A click that lands on the strip while the pointer only
+        // hovers there must stay local, not become remote input.
+        self.focused = None;
     }
 
     fn destroy_relative_pointer(&mut self) {
@@ -867,6 +885,30 @@ impl Dispatch<WlPointer, ()> for State {
                 // get client corresponding to the focused surface
                 {
                     if let Some(window) = app.active_windows.iter().find(|w| w.surface == surface) {
+                        if defer_grab_at_startup(window.created_at.elapsed()) {
+                            // The pointer was already on the edge when the strip
+                            // appeared. Keep it local and wait for a push.
+                            log::debug!(
+                                "pointer already on {} edge at startup; waiting for a push",
+                                window.pos
+                            );
+                            app.hover = Some(Hover {
+                                surface: surface.clone(),
+                                serial,
+                                pos: window.pos,
+                                last_capture: Some(Instant::now()),
+                            });
+                            if app.rel_pointer.is_none() {
+                                app.rel_pointer = Some(
+                                    app.globals.relative_pointer_manager.get_relative_pointer(
+                                        pointer,
+                                        qh,
+                                        (),
+                                    ),
+                                );
+                            }
+                            return;
+                        }
                         app.hover = Some(Hover {
                             surface: surface.clone(),
                             serial,
@@ -954,9 +996,10 @@ impl Dispatch<WlPointer, ()> for State {
                 ));
             }
             wl_pointer::Event::Frame => {
-                // TODO properly handle frame events
-                // we simply insert a frame event on the client side
-                // after each event for now
+                // Axis and its paired value120 event arrive in one frame. A
+                // leftover flag from a frame without the pair would swallow the
+                // next real continuous scroll, so clear it per frame.
+                app.scroll_discrete_pending = false;
             }
             _ => {}
         }
@@ -1184,6 +1227,14 @@ delegate_noop!(State: ignore WpCursorShapeDeviceV1);
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn startup_grab_guard_defers_a_pointer_already_on_the_edge() {
+        assert!(defer_grab_at_startup(Duration::from_millis(0)));
+        assert!(defer_grab_at_startup(Duration::from_millis(299)));
+        assert!(!defer_grab_at_startup(Duration::from_millis(300)));
+        assert!(!defer_grab_at_startup(Duration::from_secs(1)));
+    }
 
     #[test]
     fn only_motion_towards_the_edge_pushes() {

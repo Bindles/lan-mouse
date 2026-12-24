@@ -442,9 +442,12 @@ impl Service {
     }
 
     fn switch_to_local(&mut self, local: &str) {
-        if self.active_capture_client.is_some() {
-            self.switching_back = true;
-            self.pending_switch = None;
+        // A switch to a peer may still be in flight before capture enters it.
+        // Cancel that too, so "back to this PC" cannot be followed by a late
+        // capture on the peer.
+        let pending = self.pending_switch.take().is_some();
+        if self.active_capture_client.is_some() || pending {
+            self.switching_back = self.active_capture_client.is_some();
             self.capture.release();
             self.send_switch_result(true, Some(local.to_string()), format!("Back on {local}"));
         } else {

@@ -100,6 +100,7 @@ impl Capture {
             waiting_since: None,
             pending_input: Default::default(),
             last_switch_hotkey: None,
+            switch_start: Default::default(),
         };
         let task = spawn_local(capture_task.run());
         Self {
@@ -206,8 +207,62 @@ struct CaptureTask {
     /// input captured while waiting for the peer to acknowledge `Enter`,
     /// sent as soon as the `Ack` arrives
     pending_input: VecDeque<Event>,
-    /// debounce for the Super+Alt+F2 switch chord while input is captured
+    /// debounce for the Super+Alt+F1/F2/F3 switch chord while input is captured
     last_switch_hotkey: Option<Instant>,
+    /// quick-switch start waiting for its capture `Begin`, and a start that
+    /// was cancelled before that `Begin` arrived
+    switch_start: SwitchStart,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum BeginOutcome {
+    Accept,
+    Cancelled,
+}
+
+/// Tracks a quick switch from `Start(handle)` until the backend reports
+/// `Begin` for it. A release or a second switch before `Begin` cancels the
+/// start, so a late `Begin` (for example from a pointer warp) cannot enter
+/// the old PC after the user already came back.
+#[derive(Default)]
+struct SwitchStart {
+    pending: Option<CaptureHandle>,
+    cancelled: Option<CaptureHandle>,
+}
+
+impl SwitchStart {
+    fn begin(&mut self, handle: CaptureHandle) {
+        if self.pending != Some(handle) {
+            if let Some(old) = self.pending.replace(handle) {
+                self.cancelled = Some(old);
+            }
+        }
+    }
+
+    fn cancel(&mut self) {
+        if let Some(handle) = self.pending.take() {
+            self.cancelled = Some(handle);
+        }
+    }
+
+    fn on_begin(&mut self, handle: CaptureHandle) -> BeginOutcome {
+        if self.cancelled == Some(handle) {
+            self.cancelled = None;
+            self.pending = None;
+            return BeginOutcome::Cancelled;
+        }
+        if self.pending == Some(handle) {
+            self.pending = None;
+        }
+        BeginOutcome::Accept
+    }
+}
+
+/// An input event from a capture handle is only valid while this PC holds
+/// that capture. A stray event after release must not send `Enter` and queue
+/// input to a peer.
+fn orphan_input(active_client: Option<CaptureHandle>, event: &CaptureEvent) -> bool {
+    active_client.is_none() && matches!(event, CaptureEvent::Input(_))
 }
 
 /// How long an armed edge-drop tab keeps blocking pointer capture on its edge.
@@ -506,6 +561,7 @@ impl CaptureTask {
                             // old peer before starting the new target.
                             self.release_capture(capture).await?;
                         }
+                        self.switch_start.begin(h);
                         let started = capture.start(h).await?;
                         if !started {
                             #[cfg(target_os = "linux")]
@@ -602,6 +658,21 @@ impl CaptureTask {
         if capture.keys_pressed(&self.release_bind.borrow()) {
             log::info!("releasing capture: release-bind pressed");
             return self.release_capture(capture).await;
+        }
+
+        if orphan_input(self.active_client, &event) {
+            log::debug!("ignoring input from capture {handle} without an active capture");
+            return Ok(());
+        }
+
+        if event == CaptureEvent::Begin
+            && self.switch_start.on_begin(handle) == BeginOutcome::Cancelled
+        {
+            log::info!(
+                "quick switch: cancelled before entering client {handle}; releasing capture"
+            );
+            self.pending_input.clear();
+            return capture.release().await;
         }
 
         if event == CaptureEvent::Begin {
@@ -733,6 +804,7 @@ impl CaptureTask {
 
     async fn release_capture(&mut self, capture: &mut InputCapture) -> Result<(), CaptureError> {
         self.waiting_since = None;
+        self.switch_start.cancel();
 
         self.pending_input.clear();
         // If we have an active client, notify them we're leaving
@@ -850,6 +922,37 @@ impl<T> Drop for DropGuard<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cancelled_quick_switch_ignores_a_late_begin() {
+        let mut start = SwitchStart::default();
+        start.begin(2);
+        assert_eq!(start.on_begin(2), BeginOutcome::Accept);
+        // Release before Begin: the late Begin from the warp is cancelled.
+        start.begin(3);
+        start.cancel();
+        assert_eq!(start.on_begin(3), BeginOutcome::Cancelled);
+        // A later real Begin for the same handle is accepted again.
+        assert_eq!(start.on_begin(3), BeginOutcome::Accept);
+        // Switching from one pending peer to another cancels the old one.
+        start.begin(2);
+        start.begin(4);
+        assert_eq!(start.on_begin(2), BeginOutcome::Cancelled);
+        assert_eq!(start.on_begin(4), BeginOutcome::Accept);
+    }
+
+    #[test]
+    fn stray_input_without_an_active_capture_is_dropped() {
+        let motion = CaptureEvent::Input(Event::Pointer(input_event::PointerEvent::Motion {
+            time: 0,
+            dx: 1.0,
+            dy: 0.0,
+        }));
+        assert!(orphan_input(None, &motion));
+        assert!(!orphan_input(Some(0), &motion));
+        assert!(!orphan_input(None, &CaptureEvent::Begin));
+        assert!(!orphan_input(None, &CaptureEvent::Release));
+    }
 
     #[test]
     fn return_barrier_wins_over_outgoing_capture_on_the_same_left_edge() {

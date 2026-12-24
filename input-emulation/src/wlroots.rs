@@ -261,8 +261,11 @@ impl VirtualInput {
                     }
                     PointerEvent::Axis { axis, value, .. } => {
                         let axis: Axis = (axis as u32).try_into()?;
+                        // End the scroll sequence in the same frame so the
+                        // compositor does not keep a continuous scroll open.
                         self.pointer.axis(now, axis, value);
                         self.pointer.axis_source(AxisSource::Continuous);
+                        self.pointer.axis_stop(now, axis);
                         self.pointer.frame();
                     }
                     PointerEvent::AxisDiscrete120 { axis, value } => {
@@ -273,7 +276,6 @@ impl VirtualInput {
                         self.pointer.frame();
                     }
                 }
-                self.pointer.frame();
             }
             Event::Keyboard(e) => match e {
                 KeyboardEvent::Key { key, state, .. } => {

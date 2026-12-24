@@ -199,6 +199,19 @@ impl EnterGate {
     fn leave(&mut self, addr: SocketAddr) {
         self.active.remove(&addr);
     }
+
+    /// True while `addr` has control of this PC (its Enter was accepted and
+    /// no Leave, close or stale timeout has ended it).
+    fn is_active(&self, addr: SocketAddr) -> bool {
+        self.active.contains_key(&addr)
+    }
+}
+
+/// Input is only accepted from a peer that currently has control. A late
+/// in-flight Input datagram after Leave would otherwise recreate an emulation
+/// handle and press keys or buttons nobody releases.
+fn accept_input(game_mode: bool, gate: &EnterGate, addr: SocketAddr) -> bool {
+    !game_mode && gate.is_active(addr)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -310,8 +323,10 @@ impl ListenTask {
                             }
                             // handled below through ListenEvent::Closed
                             ProtoEvent::Input(event) => {
-                                if !self.game_mode {
+                                if accept_input(self.game_mode, &self.enter_gate, addr) {
                                     self.emulation_proxy.consume(event, addr)
+                                } else {
+                                    log::debug!("dropping input from {addr}: no active control on this PC");
                                 }
                             }
                             ProtoEvent::Ping => self.listener.reply(addr, ProtoEvent::Pong(self.emulation_proxy.emulation_active.get())).await,
@@ -721,6 +736,25 @@ mod tests {
             decide_enter(false, &mut gate, &outgoing, asus, IpcPosition::Left),
             EnterDecision::Enter
         );
+    }
+
+    #[test]
+    fn input_from_a_peer_after_leave_is_dropped() {
+        use lan_mouse_ipc::Position as IpcPosition;
+        let addr: SocketAddr = "10.0.0.184:62479".parse().unwrap();
+        let mut gate = EnterGate::default();
+        // Input before any accepted Enter is dropped.
+        assert!(!accept_input(false, &gate, addr));
+        assert!(gate.enter(addr, IpcPosition::Left));
+        assert!(accept_input(false, &gate, addr));
+        // Game mode drops input even while the gate would be active.
+        assert!(!accept_input(true, &gate, addr));
+        // Leave ends control; a late Input datagram must not be replayed.
+        gate.leave(addr);
+        assert!(!accept_input(false, &gate, addr));
+        // A new accepted Enter accepts input again.
+        assert!(gate.enter(addr, IpcPosition::Left));
+        assert!(accept_input(false, &gate, addr));
     }
 
     #[test]
