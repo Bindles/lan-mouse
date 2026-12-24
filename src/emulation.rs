@@ -19,7 +19,7 @@ use tokio::{
 
 /// Silence from a peer before its input control is dropped. Long enough to
 /// survive a short Wi-Fi or peer stall; short enough to release held keys.
-const PEER_STALE_TIMEOUT: Duration = Duration::from_secs(5);
+const PEER_STALE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Ignore an Enter from a PC we just entered ourselves. Old peers can bounce
 /// their return barrier while the pointer is still arriving, which would hand
@@ -397,6 +397,9 @@ impl ListenTask {
                         // Tell the source to release its capture and held keys
                         // instead of waiting for its own heartbeat timeout.
                         self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                        // Drop the dead connection so its read loop exits
+                        // instead of keeping the address around forever.
+                        self.listener.close_connection(addr).await;
                         self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
                     }
                 }
@@ -501,19 +504,30 @@ struct EmulationTask {
 impl EmulationTask {
     async fn run(mut self) {
         loop {
+            let mut auto_retry = false;
             if let Err(e) = self.do_emulation().await {
                 log::warn!("input emulation exited: {e}");
+                // A running emulation session that died comes back by itself.
+                // A denied or unavailable backend waits for an explicit
+                // EnableEmulation request so permission prompts do not loop.
+                auto_retry = matches!(e, InputEmulationError::Emulate(_));
+                if auto_retry {
+                    log::info!("restarting input emulation in 1s");
+                }
             }
             if self.exit_requested.get() {
                 break;
             }
-            // wait for reenable request
+            // wait for a reenable request, or retry a dead session
             loop {
-                match self.request_rx.recv().await.expect("channel closed") {
-                    ProxyRequest::Reenable => break,
-                    ProxyRequest::Terminate => return,
-                    ProxyRequest::Input(..) => { /* emulation inactive => ignore */ }
-                    ProxyRequest::Remove(..) => { /* emulation inactive => ignore */ }
+                tokio::select! {
+                    req = self.request_rx.recv() => match req.expect("channel closed") {
+                        ProxyRequest::Reenable => break,
+                        ProxyRequest::Terminate => return,
+                        ProxyRequest::Input(..) => { /* emulation inactive => ignore */ }
+                        ProxyRequest::Remove(..) => { /* emulation inactive => ignore */ }
+                    },
+                    _ = tokio::time::sleep(Duration::from_secs(1)), if auto_retry => break,
                 }
             }
         }

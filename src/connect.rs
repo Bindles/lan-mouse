@@ -50,9 +50,7 @@ const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 /// Tolerate short Wi-Fi and peer stalls before dropping the link. Capture
 /// stays active through a brief pause instead of being released.
-const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(5);
-/// A connection that stayed up this long resets the reconnect backoff.
-const STABLE_CONNECTION: Duration = Duration::from_secs(10);
+const HEARTBEAT_TIMEOUT: Duration = Duration::from_secs(3);
 
 type Transport = Arc<dyn Conn + Send + Sync>;
 
@@ -343,7 +341,6 @@ async fn run_connection(
                 },
             );
             log::info!("client {handle} connected @ {addr}");
-            let connected_at = Instant::now();
             let last_pong = Cell::new(None);
             let changed = tokio::select! {
                 biased;
@@ -361,9 +358,9 @@ async fn run_connection(
                 }
                 continue;
             }
-            // A link that drops soon after it came up keeps the growing
-            // backoff, so a flapping peer is not reconnected every second.
-            if last_pong.get().is_some() && connected_at.elapsed() >= STABLE_CONNECTION {
+            // The link worked (we got a Pong), so start the next reconnect
+            // at the short delay again. Rapid peer restarts recover in ~1s.
+            if last_pong.get().is_some() {
                 retry_delay = INITIAL_RETRY_DELAY;
             }
         } else if let Err(error) = connection {
@@ -703,6 +700,82 @@ mod tests {
                 let _ = conn.close().await;
             });
             (task, rx)
+        }
+
+        #[tokio::test]
+        async fn reconnects_quickly_after_the_peer_restarts() {
+            tokio::task::LocalSet::new()
+                .run_until(async {
+                    tokio::time::timeout(Duration::from_secs(15), async {
+                        let ip = "127.0.0.1".parse().unwrap();
+                        let first = server(ip, 0).await;
+                        let port = first.addr().await.unwrap().port();
+                        let clients = ClientManager::default();
+                        let handle = clients.add_client();
+                        clients.set_fix_ips(handle, vec![ip]);
+                        clients.set_port(handle, port);
+                        clients.activate_client(handle);
+                        let resolver =
+                            DnsResolver::with_lookup(|_| std::future::ready(Ok(Vec::new())));
+                        let mut connection = connection(clients.clone(), &resolver);
+                        let dns_stop = CancellationToken::new();
+                        let dns =
+                            spawn_local(drive_dns(resolver, clients.clone(), dns_stop.clone()));
+                        connection.handle().connect(handle);
+                        let (conn, _) = first.accept().await.unwrap();
+                        let stop = CancellationToken::new();
+                        let (task, _input) = respond(conn, stop.clone());
+                        assert!(matches!(connection.recv().await, (_, ProtoEvent::Ack(42))));
+                        // Simulate a peer restart: kill the server side.
+                        stop.cancel();
+                        task.await.unwrap();
+                        first.close().await.unwrap();
+                        drop(first);
+                        let restarted = Instant::now();
+                        // The old UDP socket can take a moment to be released.
+                        let mut second = None;
+                        for _ in 0..50 {
+                            match webrtc_dtls::listener::listen(
+                                SocketAddr::new(ip, port),
+                                Config {
+                                    certificates: vec![
+                                        Certificate::generate_self_signed(Vec::new()).unwrap(),
+                                    ],
+                                    extended_master_secret: ExtendedMasterSecretType::Require,
+                                    client_auth: RequireAnyClientCert,
+                                    ..Default::default()
+                                },
+                            )
+                            .await
+                            {
+                                Ok(listener) => {
+                                    second = Some(listener);
+                                    break;
+                                }
+                                Err(_) => tokio::time::sleep(Duration::from_millis(20)).await,
+                            }
+                        }
+                        let second = second.expect("could not bind restarted server");
+                        let (conn, _) = second.accept().await.unwrap();
+                        let stop = CancellationToken::new();
+                        let (task, _input) = respond(conn, stop.clone());
+                        assert!(matches!(connection.recv().await, (_, ProtoEvent::Ack(42))));
+                        let recovery = restarted.elapsed();
+                        assert!(
+                            recovery < Duration::from_secs(4),
+                            "reconnect took {recovery:?}"
+                        );
+                        connection.terminate().await;
+                        stop.cancel();
+                        task.await.unwrap();
+                        second.close().await.unwrap();
+                        dns_stop.cancel();
+                        dns.await.unwrap();
+                    })
+                    .await
+                    .expect("client did not reconnect after the peer restarted");
+                })
+                .await;
         }
 
         #[tokio::test]

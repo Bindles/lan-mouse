@@ -125,9 +125,12 @@ impl LanMouseListener {
             let connection_attempts = connection_attempts.clone();
             spawn_local(async move {
                 loop {
-                    let sleep = tokio::time::sleep(Duration::from_secs(2));
+                    // Workaround for https://github.com/webrtc-rs/webrtc/issues/614.
+                    // Keep the reset interval long: the pending accept future
+                    // includes a DTLS handshake, and cancelling it mid-handshake
+                    // makes the connecting peer wait for its full timeout.
+                    let sleep = tokio::time::sleep(Duration::from_secs(15));
                     tokio::select! {
-                        /* workaround for https://github.com/webrtc-rs/webrtc/issues/614 */
                         _ = sleep => continue,
                         c = listener.accept() => match c {
                             Ok((conn, addr)) => {
@@ -218,6 +221,20 @@ impl LanMouseListener {
         }
     }
 
+    /// Close and forget the connection from `addr`, if present.
+    pub(crate) async fn close_connection(&self, addr: SocketAddr) {
+        let conn = {
+            let mut conns = self.conns.lock().await;
+            conns
+                .iter()
+                .position(|(a, _)| *a == addr)
+                .map(|index| conns.remove(index).1)
+        };
+        if let Some(conn) = conn {
+            let _ = tokio::time::timeout(Duration::from_millis(200), conn.close()).await;
+        }
+    }
+
     pub(crate) async fn get_certificate_fingerprint(&self, addr: SocketAddr) -> Option<String> {
         if let Some(conn) = self
             .conns
@@ -302,6 +319,24 @@ async fn read_loop(
 mod tests {
     use super::*;
     use webrtc_util::conn::conn_pipe::pipe;
+
+    #[tokio::test]
+    async fn closing_the_last_connection_reports_closed() {
+        let (conn, peer) = pipe();
+        let conn: ArcConn = Arc::new(conn);
+        let addr = "127.0.0.1:4242".parse().unwrap();
+        let conns = Rc::new(AsyncMutex::new(vec![(addr, conn.clone())]));
+        let (tx, mut rx) = channel();
+        peer.send(&[]).await.unwrap();
+        tokio::time::timeout(Duration::from_secs(1), read_loop(conns, addr, conn, tx))
+            .await
+            .expect("EOF did not stop the reader")
+            .unwrap();
+        assert!(matches!(
+            rx.recv().await,
+            Some(ListenEvent::Closed { addr: closed }) if closed == addr
+        ));
+    }
 
     #[tokio::test]
     async fn eof_does_not_replay_input_or_remove_a_replacement_connection() {
