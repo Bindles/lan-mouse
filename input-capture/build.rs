@@ -1,9 +1,11 @@
 fn main() {
-    let unix = cfg!(unix);
+    // Use the target OS, not the host build script OS, so cross-checks work.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let unix = target_os != "windows";
     let layer_shell = cfg!(feature = "layer_shell");
     let libei = cfg!(feature = "libei");
     let x11 = cfg!(feature = "x11");
-    let macos = cfg!(target_os = "macos");
+    let macos = target_os == "macos";
 
     let libei = unix && !macos && libei;
     let layer_shell = unix && !macos && layer_shell;

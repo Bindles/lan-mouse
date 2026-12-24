@@ -6,8 +6,10 @@ fn main() {
         .build()
         .expect("shadow build");
 
-    let unix = cfg!(unix);
-    let macos = cfg!(target_os = "macos");
+    // Use the target OS, not the host build script OS, so cross-checks work.
+    let target_os = std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default();
+    let unix = target_os != "windows";
+    let macos = target_os == "macos";
 
     let layer_shell_capture = cfg!(feature = "layer_shell_capture");
     let libei_capture = cfg!(feature = "libei_capture");
