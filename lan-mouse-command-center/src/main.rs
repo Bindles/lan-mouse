@@ -1056,7 +1056,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
                 ),
             ));
             container.append(&info_row(
-                "Lock mouse (Super+Alt+F4)",
+                "Lock mouse (Super+Alt+L)",
                 if st.game_mode {
                     "on - mouse stays on this PC"
                 } else {
@@ -3154,7 +3154,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         title.add_css_class("title-xl");
         title.set_xalign(0.0);
         let subtitle = gtk::Label::new(Some(
-            "Network and device command center. Quick keys: Super+Alt+F1 pon, F2 chicken, F3 stephen, F4 lock mouse. Find devices, fix links, message your desk and run commands in one place.",
+            "Network and device command center. Quick keys: Super+Alt+F1 pon, F2 chicken, F3 stephen, Super+Alt+L lock mouse. Find devices, fix links, message your desk and run commands in one place.",
         ));
         subtitle.add_css_class("subtitle");
         subtitle.set_xalign(0.0);
@@ -3171,7 +3171,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         pill.add_css_class("pill-off");
         let game_btn = gtk::Button::with_label(game_mode_label(false));
         game_btn.set_tooltip_text(Some(
-            "Lock the mouse and keyboard to this PC. Click or press Super+Alt+F4 to toggle. Edge switching is off while the mouse is locked.",
+            "Lock the mouse and keyboard to this PC. Click or press Super+Alt+L to toggle. Edge switching is off while the mouse is locked.",
         ));
         let extras_btn = gtk::Button::with_label(extras_label(false));
         extras_btn.set_tooltip_text(Some(

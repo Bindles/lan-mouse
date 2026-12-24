@@ -31,10 +31,10 @@ launcher (Linux desktop entry; Windows Desktop and Start Menu shortcut), keeps
 Linux login start enabled, and only starts the handoff service/daemon when
 Transfer mode is on for this session.
 
-Super+Alt+F4 toggles the mouse lock (Game mode): edge crossings and incoming
+Super+Alt+L toggles the mouse lock (Game mode): edge crossings and incoming
 control are refused while it is on. `lan-mouse game toggle` does the same, and
-`lan-mouse keys` lists it. F4 is not a quick-switch key, so F3 stays free for
-the Legion.
+`lan-mouse keys` lists it. F4 is not used at all, so it cannot be confused
+with Alt+F4; F3 stays free for the Legion.
 
 Super+Alt+F1/F2/F3 are the quick switch chords: one PC per key, not a cycle.
 By default F1 = pon (the ASUS, 10.0.0.184), F2 = chicken (the 11400 PC) and
@@ -43,7 +43,7 @@ each key to a peer nickname, hostname or IP; a local hostname/nickname (or
 `this`) means "come back here". Pressing the key for the PC you are on gives
 the mouse back to that PC and drops any other PC that currently controls it.
 The Windows keyboard hook handles the same F1/F2/F3 chords and the
-Super+Alt+F4 lock chord. `lan-mouse switch --key f1|f2|f3` uses the same slots,
+Super+Alt+L lock chord. `lan-mouse switch --key f1|f2|f3` uses the same slots,
 `lan-mouse switch --to <peer>` targets one PC by hostname or IP, and plain
 `lan-mouse switch` cycles through connected PCs (or comes back here while
 controlling one). A switch moves the mouse at once to the position where the

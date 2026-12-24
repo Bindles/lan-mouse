@@ -47,7 +47,7 @@ pub(crate) enum ICaptureEvent {
     ClientLeft(u64),
     /// A local Super+Alt+F1/F2/F3 chord was pressed while capturing input.
     SwitchRequested(String),
-    /// The local Super+Alt+F4 chord asked to lock or unlock the mouse.
+    /// The local Super+Alt+L chord asked to lock or unlock the mouse.
     LockRequested,
 }
 
@@ -627,7 +627,7 @@ impl CaptureTask {
             return Ok(());
         }
 
-        // Super+Alt+F1/F2/F3 switch PCs and Super+Alt+F4 locks the mouse
+        // Super+Alt+F1/F2/F3 switch PCs and Super+Alt+L locks the mouse
         // while input is captured. The compositor shortcut inhibitor hides
         // these chords from Hyprland.
         if let CaptureEvent::Input(Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. })) =

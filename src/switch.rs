@@ -90,10 +90,11 @@ pub fn key_from_scancode(key: u32) -> Option<&'static str> {
     }
 }
 
-/// Linux scancode for F4, the mouse lock key (Super+Alt+F4). F1..F3 stay
-/// quick-switch keys; F3 stays free for the Legion.
+/// Linux scancode for L, the mouse lock key (Super+Alt+L). F1..F3 stay
+/// quick-switch keys; F3 stays free for the Legion. F4 is not used, so it
+/// cannot be confused with Alt+F4.
 pub fn is_lock_scancode(key: u32) -> bool {
-    key == input_event::scancode::Linux::KeyF4 as u32
+    key == input_event::scancode::Linux::KeyL as u32
 }
 
 /// Normalise `f1`/`F2` style key names.
@@ -281,7 +282,7 @@ pub(crate) fn send_switch_request(key: Option<String>) {
     let _ = tx.request(FrontendRequest::SwitchClient { key, to: None });
 }
 
-/// Best-effort IPC mouse lock toggle used by the Windows Super+Alt+F4 hook.
+/// Best-effort IPC mouse lock toggle used by the Windows Super+Alt+L hook.
 #[cfg(windows)]
 pub(crate) fn send_lock_request() {
     let Ok((_rx, mut tx)) = lan_mouse_ipc::try_connect() else {
@@ -384,7 +385,10 @@ mod tests {
             key_from_scancode(input_event::scancode::Linux::KeyF4 as u32),
             None
         );
-        assert!(is_lock_scancode(input_event::scancode::Linux::KeyF4 as u32));
+        assert!(is_lock_scancode(input_event::scancode::Linux::KeyL as u32));
+        assert!(!is_lock_scancode(
+            input_event::scancode::Linux::KeyF4 as u32
+        ));
         assert!(!is_lock_scancode(
             input_event::scancode::Linux::KeyF3 as u32
         ));

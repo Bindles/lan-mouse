@@ -622,7 +622,7 @@ fn show_window() -> Result<(), String> {
         game_title.add_css_class("opt-card-title");
         game_title.set_xalign(0.0);
         let game_desc = gtk::Label::new(Some(
-            "Lock the mouse and keyboard to this PC. Press Super+Alt+F4 or use this switch. Stays on until you turn it off.",
+            "Lock the mouse and keyboard to this PC. Press Super+Alt+L or use this switch. Stays on until you turn it off.",
         ));
         game_desc.add_css_class("opt-desc");
         game_desc.set_xalign(0.0);
@@ -632,7 +632,7 @@ fn show_window() -> Result<(), String> {
         let game_switch = gtk::Switch::new();
         game_switch.set_valign(gtk::Align::Center);
         game_switch.set_tooltip_text(Some(
-            "Turn the mouse lock on or off. Same as Super+Alt+F4. Tap F1 opens Options.",
+            "Turn the mouse lock on or off. Same as Super+Alt+L. Tap F1 opens Options.",
         ));
         game_head.append(&game_text);
         game_head.append(&game_switch);
