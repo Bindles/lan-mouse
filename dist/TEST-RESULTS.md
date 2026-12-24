@@ -1,5 +1,11 @@
 # Lan Mouse test results
 
+## Round 6b: mouse lock key moved to Super+Alt+L (2026-12-24 12:16-12:18 EST, on top of `629bf21`)
+
+- Nick asked to move the lock off Super+Alt+F4 because it sits too close to Alt+F4 (close window). Checked `~/.config/hypr/bindings.lua` and the other Hyprland binds (`buffdeck.lua`, `voxchat.lua`, `hyprland.lua`): SUPER+ALT+L was free (used: F1-F3, D, V, R, C, X, A, W, G, Z). New lock chord is Super+Alt+L everywhere: Linux captured chord (`is_lock_scancode` = KeyL), Hyprland bind updated, Windows hook (`VK_L`, sends `l` -> `ToggleGameMode`), Command Center tooltip/subtitle/info row, Options, key sheet, README and DOC.md. F4 is no longer a Lan Mouse key; F1 pon / F2 chicken / F3 stephen and the give-back key are unchanged.
+- Checks: `cargo fmt`, `cargo clippy --workspace --all-targets --all-features` clean; `cargo test --workspace` 156 passed, 0 failed. Linux build installed (`commit_hash:d7f10683`), service active; `lan-mouse keys --print` lists `SUPER + ALT + L` and no F4 lock row. Windows cross-build ok.
+- Artifacts: `dist/lan-mouse-windows-x86_64.zip` 3,707,789 bytes SHA256 `988678550cb7573e2b36a1167f8f871da473d79bf4182ac68d87224b1a9b1337`; `dist/lan-mouse-linux-x86_64.tar.gz` SHA256 `70b7c03f743493fa1cf43d530c2dadff16c5ea209aa86e9d7514594ef72d2a3a`. Nothing installed on ASUS or Legion; Windows Super+Alt+L hook compiled, not run on Windows.
+
 ## Round 6: three-PC key names, give-back key, Windows F4 lock, UI PC buttons (2026-12-24 12:05-12:15 EST, on top of `95cd735`)
 
 - Quick-switch defaults now match Nick's names: F1 = pon (ASUS `10.0.0.184`), F2 = chicken (the 11400 PC), F3 = stephen (Legion `10.0.0.168`). The nicknames resolve in `switch --to` and are shown in status, notes, logs and the UI (`switch::nickname_for` / `display_name`); `switch_keys` in config still overrides them. F3 stays for the Legion; F4 stays the lock key.
