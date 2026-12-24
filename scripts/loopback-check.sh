@@ -164,6 +164,21 @@ rapid_left=$(grep -c "leaving client" "$T/a/log")
 rapid_drop=$(grep -c "quick switch: cancelled" "$T/a/log")
 echo "RAPID SWITCH ${RAPID}+6 rounds: failures=$rapid_fail settled_local=$settled connected=$rapid_conn switch_log=$rapid_enter leave_log=$rapid_left cancelled_starts=$rapid_drop"
 
+# --- 100 left-right-left edge returns (to the left PC and back to local) ---
+RETURNS=100
+ret_fail=0
+ret_stuck=0
+t0=$(now_ms)
+for i in $(seq 1 $RETURNS); do
+  run_cli a switch --key f2 --json >/dev/null 2>&1 || ret_fail=$((ret_fail+1))
+  wait_captured a 1 2 || ret_stuck=$((ret_stuck+1))
+  run_cli a switch --key f1 --json >/dev/null 2>&1 || ret_fail=$((ret_fail+1))
+  wait_captured a 0 2 || ret_stuck=$((ret_stuck+1))
+done
+ret_ms=$(( $(now_ms) - t0 ))
+if connected a && connected b; then ret_conn=yes; else ret_conn=no; fi
+echo "EDGE RETURNS ${RETURNS}x left-right-left: cli_fail=$ret_fail stuck=$ret_stuck connected=$ret_conn total=${ret_ms} ms avg=$((ret_ms / RETURNS)) ms/return"
+
 for i in 1 2 3 4 5; do
   stop_kill b
   if wait_disc a 8; then :; else echo "KILL $i: A did not notice"; fi

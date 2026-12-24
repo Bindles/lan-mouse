@@ -88,10 +88,11 @@ pub struct Service {
     last_switch_target: Option<ClientHandle>,
     /// last time any peer was seen; used for idle shutdown
     last_peer_seen: Instant,
-    /// keep track of registered connections to avoid duplicate barriers
-    incoming_conns: HashSet<SocketAddr>,
-    /// map from capture handle to connection info
-    incoming_conn_info: HashMap<ClientHandle, Incoming>,
+    /// return barriers for peers that entered this PC, one per peer IP
+    incoming: IncomingBarriers,
+    /// client at the returned-to edge, captured again once the peer releases
+    /// control after a return barrier (one push returns the cursor)
+    resume_after_return: Option<(IpAddr, ClientHandle)>,
     next_trigger_handle: u64,
 }
 
@@ -105,6 +106,86 @@ struct Incoming {
     /// instant are ignored so the arriving pointer is not bounced
     /// back immediately.
     last_entered: Instant,
+}
+
+/// Return barriers for peers that control this PC.
+///
+/// Keyed by peer IP, not by `SocketAddr`: the peer's UDP source port changes
+/// on reconnect. A barrier left over from an old port stays on the edge, the
+/// edge handler sees an incoming barrier and drops the outgoing capture on
+/// every push, so the cursor sticks at the edge instead of going back to the
+/// left PC. One barrier per peer, and a Leave from any port of that peer
+/// clears it.
+#[derive(Default)]
+struct IncomingBarriers {
+    conns: HashSet<SocketAddr>,
+    info: HashMap<ClientHandle, Incoming>,
+}
+
+impl IncomingBarriers {
+    fn is_empty(&self) -> bool {
+        self.info.is_empty()
+    }
+
+    fn contains_addr(&self, addr: SocketAddr) -> bool {
+        self.conns.contains(&addr)
+    }
+
+    fn get(&self, handle: &ClientHandle) -> Option<&Incoming> {
+        self.info.get(handle)
+    }
+
+    fn find_mut_by_addr(&mut self, addr: SocketAddr) -> Option<&mut Incoming> {
+        self.info.values_mut().find(|i| i.addr == addr)
+    }
+
+    #[cfg(test)]
+    fn has_barrier_at(&self, pos: Position) -> bool {
+        self.info.values().any(|i| i.pos == pos)
+    }
+
+    /// Add a barrier for a new Enter. Returns old handles for the same peer
+    /// that must be destroyed.
+    fn insert(&mut self, handle: ClientHandle, incoming: Incoming) -> Vec<ClientHandle> {
+        // One barrier per peer IP: drop older barriers for the same peer, for
+        // example after a reconnect from a new source port.
+        let stale: Vec<ClientHandle> = self
+            .info
+            .iter()
+            .filter(|(h, i)| **h != handle && i.addr.ip() == incoming.addr.ip())
+            .map(|(h, _)| *h)
+            .collect();
+        for h in &stale {
+            if let Some(old) = self.info.remove(h) {
+                self.conns.remove(&old.addr);
+            }
+        }
+        self.conns.insert(incoming.addr);
+        self.info.insert(handle, incoming);
+        stale
+    }
+
+    /// Remove barriers matching `addr`. Returns the removed handles and their
+    /// peer addresses.
+    fn remove_addr(&mut self, addr: SocketAddr) -> Vec<(ClientHandle, SocketAddr)> {
+        // Match by peer IP too: a Leave can arrive from a new source port
+        // after a reconnect. Left unmatched, the old barrier stays on the
+        // edge and blocks the outgoing capture forever.
+        let handles: Vec<ClientHandle> = self
+            .info
+            .iter()
+            .filter(|(_, i)| i.addr == addr || i.addr.ip() == addr.ip())
+            .map(|(h, _)| *h)
+            .collect();
+        handles
+            .into_iter()
+            .filter_map(|h| {
+                let old = self.info.remove(&h)?;
+                self.conns.remove(&old.addr);
+                Some((h, old.addr))
+            })
+            .collect()
+    }
 }
 
 impl Service {
@@ -172,8 +253,8 @@ impl Service {
             switching_back: false,
             last_switch_target: None,
             last_peer_seen: Instant::now(),
-            incoming_conn_info: Default::default(),
-            incoming_conns: Default::default(),
+            incoming: Default::default(),
+            resume_after_return: None,
             next_trigger_handle: 0,
         };
         write_capture_state(false);
@@ -253,7 +334,7 @@ impl Service {
         let Some(limit) = self.config.idle_shutdown_duration() else {
             return false;
         };
-        let peer_seen = !self.incoming_conns.is_empty()
+        let peer_seen = !self.incoming.is_empty()
             || self
                 .client_manager
                 .get_client_states()
@@ -446,6 +527,7 @@ impl Service {
         // Cancel that too, so "back to this PC" cannot be followed by a late
         // capture on the peer.
         let pending = self.pending_switch.take().is_some();
+        self.resume_after_return = None;
         if self.active_capture_client.is_some() || pending {
             self.switching_back = self.active_capture_client.is_some();
             self.capture.release();
@@ -639,8 +721,11 @@ impl Service {
                     self.emulation.send_leave_event(addr);
                     return;
                 }
+                // A new Enter takes control back from this peer: drop any
+                // pending automatic return to that peer.
+                self.resume_after_return = None;
                 // check if already registered
-                if !self.incoming_conns.contains(&addr) {
+                if !self.incoming.contains_addr(addr) {
                     self.add_incoming(addr, pos, fingerprint.clone());
                     self.notify_frontend(FrontendEvent::DeviceEntered {
                         fingerprint,
@@ -649,11 +734,7 @@ impl Service {
                     });
                 } else {
                     self.update_incoming(addr, pos, fingerprint);
-                    if let Some(incoming) = self
-                        .incoming_conn_info
-                        .values_mut()
-                        .find(|i| i.addr == addr)
-                    {
+                    if let Some(incoming) = self.incoming.find_mut_by_addr(addr) {
                         incoming.last_entered = Instant::now();
                     }
                 }
@@ -661,6 +742,14 @@ impl Service {
             EmulationEvent::Disconnected { addr } => {
                 if let Some(addr) = self.remove_incoming(addr) {
                     self.notify_frontend(FrontendEvent::IncomingDisconnected(addr));
+                }
+                // The peer released control after our return barrier. Finish
+                // the return in the same push: capture the client at that edge
+                // again so the cursor goes straight back to the left PC.
+                if let Some((ip, handle)) = self.resume_after_return.take() {
+                    if ip == addr.ip() && self.peer_connected(handle) {
+                        self.begin_switch_to(handle);
+                    }
                 }
             }
             EmulationEvent::PortChanged(port) => match port {
@@ -697,22 +786,34 @@ impl Service {
             ICaptureEvent::CaptureBegin(handle) => {
                 // we entered the capture zone for an incoming connection
                 // => notify it that its capture should be released
-                if let Some(incoming) = self.incoming_conn_info.get(&handle) {
+                if let Some(incoming) = self.incoming.get(&handle) {
                     // The return barrier is a 1px layer-shell surface on the
                     // edge the peer entered from. The pointer is often still
                     // sitting on that surface when a new Enter arrives, so
                     // releasing the previous grab re-emits wl_pointer.enter
                     // and would immediately bounce the peer back.
                     const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(150);
-                    if incoming.last_entered.elapsed() < RETURN_BARRIER_GRACE {
+                    let addr = incoming.addr;
+                    let pos = incoming.pos;
+                    let elapsed = incoming.last_entered.elapsed();
+                    if elapsed < RETURN_BARRIER_GRACE {
                         log::info!(
                             "ignoring return barrier for {} (entered {:.0}ms ago)",
-                            incoming.addr,
-                            incoming.last_entered.elapsed().as_secs_f64() * 1000.0
+                            addr,
+                            elapsed.as_secs_f64() * 1000.0
                         );
                     } else {
-                        let addr = incoming.addr;
                         self.emulation.send_leave_event(addr);
+                        // Remove the return barrier at once. Wait for the peer's
+                        // Leave and a second push, and the cursor can stick at
+                        // the edge because the stale barrier keeps dropping the
+                        // outgoing capture.
+                        if let Some(removed) = self.remove_incoming(addr) {
+                            self.notify_frontend(FrontendEvent::IncomingDisconnected(removed));
+                        }
+                        if let Some(handle) = self.client_manager.client_at(pos) {
+                            self.resume_after_return = Some((addr.ip(), handle));
+                        }
                     }
                 }
             }
@@ -790,6 +891,7 @@ impl Service {
         if on {
             self.pending_switch = None;
             self.switching_back = false;
+            self.resume_after_return = None;
         }
         self.capture.set_game_mode(on);
         self.emulation.set_game_mode(on);
@@ -820,9 +922,7 @@ impl Service {
     fn add_incoming(&mut self, addr: SocketAddr, pos: Position, fingerprint: String) {
         let handle = Self::ENTER_HANDLE_BEGIN + self.next_trigger_handle;
         self.next_trigger_handle += 1;
-        self.capture.create(handle, pos, CaptureType::EnterOnly);
-        self.incoming_conns.insert(addr);
-        self.incoming_conn_info.insert(
+        let stale = self.incoming.insert(
             handle,
             Incoming {
                 fingerprint,
@@ -831,14 +931,16 @@ impl Service {
                 last_entered: Instant::now(),
             },
         );
+        for old in stale {
+            self.capture.destroy(old);
+        }
+        self.capture.create(handle, pos, CaptureType::EnterOnly);
     }
 
     fn update_incoming(&mut self, addr: SocketAddr, pos: Position, fingerprint: String) {
         let incoming = self
-            .incoming_conn_info
-            .iter_mut()
-            .find(|(_, i)| i.addr == addr)
-            .map(|(_, i)| i)
+            .incoming
+            .find_mut_by_addr(addr)
             .expect("no such client");
         let mut changed = false;
         if incoming.fingerprint != fingerprint {
@@ -862,16 +964,20 @@ impl Service {
     }
 
     fn remove_incoming(&mut self, addr: SocketAddr) -> Option<SocketAddr> {
-        let handle = self
-            .incoming_conn_info
-            .iter()
-            .find(|(_, incoming)| incoming.addr == addr)
-            .map(|(k, _)| *k)?;
-        self.capture.destroy(handle);
-        self.incoming_conns.remove(&addr);
-        self.incoming_conn_info
-            .remove(&handle)
-            .map(|incoming| incoming.addr)
+        let removed = self.incoming.remove_addr(addr);
+        let first = removed.first().map(|(_, addr)| *addr);
+        for (handle, _) in removed {
+            self.capture.destroy(handle);
+        }
+        first
+    }
+
+    fn peer_connected(&self, handle: ClientHandle) -> bool {
+        let Some((_, state)) = self.client_manager.get_state(handle) else {
+            return false;
+        };
+        state.active
+            && (state.alive || state.active_addr.is_some() || self.connection.is_connected(handle))
     }
 
     fn notify_frontend(&mut self, event: FrontendEvent) {
@@ -1066,5 +1172,56 @@ impl std::fmt::Display for HookKind {
             HookKind::Enter => f.write_str("enter"),
             HookKind::Leave => f.write_str("leave"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn barrier(addr: &str, pos: Position) -> Incoming {
+        Incoming {
+            fingerprint: "fp".into(),
+            addr: addr.parse().unwrap(),
+            pos,
+            last_entered: Instant::now(),
+        }
+    }
+
+    /// The peer reconnects from a new UDP port. Its old return barrier stays
+    /// on the left edge if barriers are keyed by ip:port. The edge handler
+    /// then drops the outgoing capture on every push and the cursor sticks on
+    /// the left PC. The new barrier must replace the old one on Enter, and a
+    /// Leave from the new port must clear the peer's barrier.
+    #[test]
+    fn reconnected_peer_does_not_leave_a_stale_return_barrier_on_the_left_edge() {
+        let mut barriers = IncomingBarriers::default();
+        let old = "10.0.0.184:59619";
+        let new = "10.0.0.184:65177";
+        assert!(barriers.insert(1, barrier(old, Position::Left)).is_empty());
+        // Reconnect with a new port and Enter again: the old barrier is stale.
+        let stale = barriers.insert(2, barrier(new, Position::Left));
+        assert_eq!(stale, vec![1]);
+        // Leave from the new port clears the peer's barrier. The edge is free.
+        barriers.remove_addr("10.0.0.184:65177".parse().unwrap());
+        assert!(!barriers.has_barrier_at(Position::Left));
+        assert!(!barriers.contains_addr(old.parse().unwrap()));
+        assert!(!barriers.contains_addr(new.parse().unwrap()));
+    }
+
+    /// A Leave that arrives with a new source port must still clear the old
+    /// barrier; otherwise has_incoming_barrier stays true and the outgoing
+    /// capture to the left PC is dropped (cursor stick).
+    #[test]
+    fn leave_from_a_new_port_clears_the_peer_barrier() {
+        let mut barriers = IncomingBarriers::default();
+        let old = "10.0.0.184:59619";
+        let new = "10.0.0.184:65177";
+        barriers.insert(1, barrier(old, Position::Left));
+        let removed = barriers.remove_addr(new.parse().unwrap());
+        assert_eq!(removed.len(), 1);
+        assert_eq!(removed[0].0, 1);
+        assert!(barriers.is_empty());
+        assert!(!barriers.has_barrier_at(Position::Left));
     }
 }

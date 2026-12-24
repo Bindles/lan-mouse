@@ -695,8 +695,10 @@ impl CaptureTask {
             EdgePriority::ReturnBarrier => {
                 // Return barrier for a peer controlling this PC. Always release
                 // the local activation; Service decides whether to send Leave.
+                // Use release_capture so an active capture is cleared and the
+                // outgoing bounce guard cannot stay set after the return.
                 self.pending_input.clear();
-                return capture.release().await;
+                return self.release_capture(capture).await;
             }
             EdgePriority::DropOutgoing => {
                 if event == CaptureEvent::Begin {
@@ -705,7 +707,7 @@ impl CaptureTask {
                     );
                 }
                 self.pending_input.clear();
-                return capture.release().await;
+                return self.release_capture(capture).await;
             }
             EdgePriority::Outgoing => {}
         }
