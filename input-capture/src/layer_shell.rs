@@ -99,7 +99,7 @@ struct Hover {
 /// minimum time between two captures started by motion on the strip: when the
 /// capture is released right away (remote device unreachable), every further
 /// motion would grab and release the pointer again
-const STRIP_RECAPTURE_INTERVAL: Duration = Duration::from_millis(1000);
+const STRIP_RECAPTURE_INTERVAL: Duration = Duration::from_millis(200);
 
 /// whether a relative motion pushes against the screen edge at `pos`
 fn pushes_against_edge(pos: Position, dx: f64, dy: f64) -> bool {
@@ -490,7 +490,9 @@ impl State {
         serial: u32,
         qh: &QueueHandle<State>,
     ) {
-        let window = self.focused.as_ref().unwrap();
+        let Some(window) = self.focused.as_ref() else {
+            return;
+        };
 
         // hide the cursor
         pointer.set_cursor(serial, None, 0, 0);
@@ -906,7 +908,9 @@ impl Dispatch<WlPointer, ()> for State {
                 button,
                 state,
             } => {
-                let window = app.focused.as_ref().unwrap();
+                let Some(window) = app.focused.as_ref() else {
+                    return;
+                };
                 app.pending_events.push_back((
                     window.pos,
                     CaptureEvent::Input(Event::Pointer(PointerEvent::Button {
@@ -917,7 +921,9 @@ impl Dispatch<WlPointer, ()> for State {
                 ));
             }
             wl_pointer::Event::Axis { time, axis, value } => {
-                let window = app.focused.as_ref().unwrap();
+                let Some(window) = app.focused.as_ref() else {
+                    return;
+                };
                 if app.scroll_discrete_pending {
                     // each axisvalue120 event is coupled with
                     // a corresponding axis event, which needs to
@@ -935,7 +941,9 @@ impl Dispatch<WlPointer, ()> for State {
                 }
             }
             wl_pointer::Event::AxisValue120 { axis, value120 } => {
-                let window = app.focused.as_ref().unwrap();
+                let Some(window) = app.focused.as_ref() else {
+                    return;
+                };
                 app.scroll_discrete_pending = true;
                 app.pending_events.push_back((
                     window.pos,
@@ -1132,7 +1140,8 @@ impl Dispatch<ZxdgOutputV1, u32> for State {
                 output.pending_info.description = description;
                 output.has_xdg_info = true;
             }
-            _ => todo!(),
+            // Ignore newer xdg-output events instead of panicking the daemon.
+            _ => {}
         }
     }
 }

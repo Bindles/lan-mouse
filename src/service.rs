@@ -500,7 +500,7 @@ impl Service {
                     // sitting on that surface when a new Enter arrives, so
                     // releasing the previous grab re-emits wl_pointer.enter
                     // and would immediately bounce the peer back.
-                    const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(1000);
+                    const RETURN_BARRIER_GRACE: Duration = Duration::from_millis(300);
                     if incoming.last_entered.elapsed() < RETURN_BARRIER_GRACE {
                         log::info!(
                             "ignoring return barrier for {} (entered {:.0}ms ago)",

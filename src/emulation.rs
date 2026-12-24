@@ -23,8 +23,9 @@ const PEER_STALE_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Ignore an Enter from a PC we just entered ourselves. Old peers can bounce
 /// their return barrier while the pointer is still arriving, which would hand
-/// control straight back to the other PC.
-const OUTGOING_ENTER_GRACE: Duration = Duration::from_millis(1000);
+/// control straight back to the other PC. Keep this short: a real move back
+/// within this window must work.
+const OUTGOING_ENTER_GRACE: Duration = Duration::from_millis(300);
 
 /// emulation handling events received from a listener
 pub(crate) struct Emulation {
@@ -283,12 +284,13 @@ impl ListenTask {
                                             self.listener.reply(addr, ProtoEvent::Ack(0)).await;
                                             // Nudge the pointer inward off the 1px return
                                             // barrier so a later jitter does not bounce
-                                            // the peer after the grace period.
+                                            // the peer after the grace period. Keep it
+                                            // small so entering does not jump the cursor.
                                             let (dx, dy) = match pos {
-                                                Position::Bottom => (0.0, -64.0),
-                                                Position::Top => (0.0, 64.0),
-                                                Position::Left => (64.0, 0.0),
-                                                Position::Right => (-64.0, 0.0),
+                                                Position::Bottom => (0.0, -16.0),
+                                                Position::Top => (0.0, 16.0),
+                                                Position::Left => (16.0, 0.0),
+                                                Position::Right => (-16.0, 0.0),
                                             };
                                             self.emulation_proxy.consume(
                                                 Event::Pointer(PointerEvent::Motion { time: 0, dx, dy }),
@@ -307,6 +309,7 @@ impl ListenTask {
                                 self.emulation_proxy.remove(addr);
                                 self.listener.reply(addr, ProtoEvent::Ack(0)).await;
                             }
+                            // handled below through ListenEvent::Closed
                             ProtoEvent::Input(event) => {
                                 if !self.game_mode {
                                     self.emulation_proxy.consume(event, addr)
@@ -329,6 +332,15 @@ impl ListenTask {
                         // whereas v0.11.0 listeners would drop the connection (#559).
                         self.listener.reply(addr, ProtoEvent::Hello { commit: local_commit() }).await;
                         self.event_tx.send(EmulationEvent::Connected { addr, fingerprint }).expect("channel closed");
+                    }
+                    Some(ListenEvent::Closed { addr }) => {
+                        // The peer connection is gone (peer restart, crash or
+                        // network drop). Release held keys and buttons now
+                        // instead of waiting for the stale timeout.
+                        last_response.remove(&addr);
+                        self.enter_gate.leave(addr);
+                        self.emulation_proxy.remove(addr);
+                        self.event_tx.send(EmulationEvent::Disconnected { addr }).expect("channel closed");
                     }
                     Some(ListenEvent::Rejected { fingerprint }) => {
                         if rejected_connections.insert(fingerprint.clone(), Instant::now())
@@ -664,7 +676,7 @@ mod tests {
         let mut gate = EnterGate::default();
         let now = Instant::now();
         let mut outgoing = HashMap::new();
-        outgoing.insert(addr.ip(), now - Duration::from_millis(350));
+        outgoing.insert(addr.ip(), now - Duration::from_millis(150));
         assert_eq!(
             decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
             EnterDecision::Bounced
@@ -674,7 +686,7 @@ mod tests {
             decide_enter(false, &mut gate, &outgoing, now, other, IpcPosition::Left),
             EnterDecision::Enter
         );
-        outgoing.insert(addr.ip(), now - Duration::from_millis(1500));
+        outgoing.insert(addr.ip(), now - Duration::from_millis(450));
         assert_eq!(
             decide_enter(false, &mut gate, &outgoing, now, addr, IpcPosition::Left),
             EnterDecision::Enter

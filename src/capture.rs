@@ -199,7 +199,7 @@ struct CaptureTask {
 /// After control is handed over, the cursor rests on the edge it just
 /// crossed, so any jitter would hit the barrier and bounce control straight
 /// back. Barrier hits within this time after a release are ignored.
-const HANDOVER_GRACE: Duration = Duration::from_millis(600);
+const HANDOVER_GRACE: Duration = Duration::from_millis(250);
 
 /// How long an armed edge-drop tab keeps blocking pointer capture on its edge.
 /// The handoff watcher refreshes the `lan-mouse-drop` file every ~90 ms while
