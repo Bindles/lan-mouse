@@ -145,7 +145,10 @@ pub struct InputCapture {
 impl InputCapture {
     /// create a new client with the given id
     pub async fn create(&mut self, id: CaptureHandle, pos: Position) -> Result<(), CaptureError> {
-        assert!(!self.id_map.contains_key(&id));
+        if self.id_map.contains_key(&id) {
+            log::warn!("capture handle {id} already exists; ignoring create");
+            return Ok(());
+        }
 
         self.id_map.insert(id, pos);
 
@@ -160,13 +163,15 @@ impl InputCapture {
 
     /// destroy the client with the given id, if it exists
     pub async fn destroy(&mut self, id: CaptureHandle) -> Result<(), CaptureError> {
-        let pos = self
-            .id_map
-            .remove(&id)
-            .expect("no position for this handle");
+        let Some(pos) = self.id_map.remove(&id) else {
+            log::warn!("capture handle {id} does not exist; ignoring destroy");
+            return Ok(());
+        };
 
         log::debug!("destroying capture {id} @ {pos}");
-        let remaining = self.position_map.get_mut(&pos).expect("id vector");
+        let Some(remaining) = self.position_map.get_mut(&pos) else {
+            return Ok(());
+        };
         remaining.retain(|&i| i != id);
 
         log::debug!("remaining ids @ {pos}: {remaining:?}");
@@ -366,4 +371,22 @@ async fn create(
         }
     }
     Err(CaptureCreationError::NoAvailableBackend)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn duplicate_create_and_unknown_destroy_do_not_panic() {
+        let mut capture = InputCapture::new(Some(Backend::Dummy)).await.unwrap();
+        capture.create(1, Position::Left).await.unwrap();
+        // A repeated create for the same handle must not panic the daemon.
+        capture.create(1, Position::Right).await.unwrap();
+        assert_eq!(capture.id_map.get(&1), Some(&Position::Left));
+        // Destroying an unknown handle must be harmless.
+        capture.destroy(99).await.unwrap();
+        capture.destroy(1).await.unwrap();
+        assert!(capture.id_map.is_empty());
+    }
 }

@@ -301,8 +301,16 @@ impl CaptureTask {
 
     async fn run(mut self) {
         'run: loop {
+            let mut auto_retry = false;
             if let Err(e) = self.do_capture().await {
                 log::warn!("input capture exited: {e}");
+                // A backend session that died (portal restart, compositor
+                // reload) comes back by itself. User-denied creation waits
+                // for an explicit EnableCapture request.
+                auto_retry = matches!(e, InputCaptureError::Capture(_));
+                if auto_retry {
+                    log::info!("restarting input capture in 1s");
+                }
             }
             loop {
                 tokio::select! {
@@ -316,6 +324,7 @@ impl CaptureTask {
                         }
                         CaptureRequest::SetGameMode(on) => self.game_mode = on,
                     },
+                    _ = tokio::time::sleep(Duration::from_secs(1)), if auto_retry => break,
                     _ = self.cancellation_token.cancelled() => break 'run,
                 }
             }

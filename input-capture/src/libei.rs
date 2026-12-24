@@ -402,27 +402,34 @@ fn activation_target(
     barriers: &[ICBarrier],
     pos_for_barrier_id: &HashMap<BarrierID, Position>,
 ) -> (Position, Option<ICBarrier>) {
+    // Some compositors omit the position; fall back to the origin instead of
+    // panicking the daemon.
+    let cursor = activated.cursor_position().unwrap_or((0.0, 0.0));
+    if activated.cursor_position().is_none() {
+        log::warn!("compositor did not report the cursor position");
+    }
     let barrier_id = match activated.barrier_id() {
         Some(ActivatedBarrier::Barrier(id)) => id,
         // workaround for KDE plasma not reporting barrier ids
-        Some(ActivatedBarrier::UnknownBarrier) | None => find_corresponding_client(
-            barriers,
-            activated
-                .cursor_position()
-                .expect("no cursor position reported by compositor"),
-        ),
+        Some(ActivatedBarrier::UnknownBarrier) | None => {
+            find_corresponding_client(barriers, cursor)
+        }
     };
     let (barrier_id, pos) = match pos_for_barrier_id.get(&barrier_id) {
         Some(pos) => (barrier_id, *pos),
         None => {
             log::warn!("INVALID BARRIER ID: Id {barrier_id} does not exist!");
-            let id = find_corresponding_client(
-                barriers,
-                activated
-                    .cursor_position()
-                    .expect("no cursor position reported by compositor"),
-            );
-            let pos = *pos_for_barrier_id.get(&id).expect("invalid barrier id");
+            let id = find_corresponding_client(barriers, cursor);
+            let Some(&pos) = pos_for_barrier_id.get(&id) else {
+                log::warn!("no barrier id matches the cursor position; ignoring activation");
+                return (
+                    *pos_for_barrier_id
+                        .values()
+                        .next()
+                        .unwrap_or(&Position::Left),
+                    None,
+                );
+            };
             (id, pos)
         }
     };
@@ -644,14 +651,15 @@ async fn release_capture(
     if let Some(activation_id) = activated.activation_id() {
         log::debug!("releasing input capture {activation_id}");
     }
-    let (x, y) = activated
-        .cursor_position()
-        .expect("compositor did not report cursor position!");
-    log::debug!("client entered @ ({x}, {y})");
-    let cursor_position = release_cursor_position((x, y), barrier, current_pos);
-    let release_options = ReleaseOptions::default()
-        .set_activation_id(activated.activation_id())
-        .set_cursor_position(Some(cursor_position));
+    let mut release_options =
+        ReleaseOptions::default().set_activation_id(activated.activation_id());
+    if let Some((x, y)) = activated.cursor_position() {
+        log::debug!("client entered @ ({x}, {y})");
+        let cursor_position = release_cursor_position((x, y), barrier, current_pos);
+        release_options = release_options.set_cursor_position(Some(cursor_position));
+    } else {
+        log::warn!("compositor did not report cursor position; releasing without a position");
+    }
     input_capture.release(session, release_options).await?;
     Ok(())
 }
@@ -665,8 +673,8 @@ fn find_corresponding_client(barriers: &[ICBarrier], pos: (f32, f32)) -> Barrier
             let (x1, y1, x2, y2) = (x1 as f32, y1 as f32, x2 as f32, y2 as f32);
             distance_to_line(((x1, y1), (x2, y2)), pos) as i32
         })
-        .expect("could not find barrier corresponding to client")
-        .barrier_id
+        .map(|b| b.barrier_id)
+        .expect("active capture always has at least one barrier")
 }
 
 fn distance_to_line(line: ((f32, f32), (f32, f32)), p: (f32, f32)) -> f32 {
@@ -778,8 +786,10 @@ impl LanMouseInputCapture for LibeiInputCapture {
 impl Drop for LibeiInputCapture {
     fn drop(&mut self) {
         if !self.terminated {
-            /* this workaround is needed until async drop is stabilized */
-            panic!("LibeiInputCapture dropped without being terminated!");
+            // Async drop is not stable yet. Cancel the task instead of
+            // panicking the daemon during teardown.
+            log::warn!("LibeiInputCapture dropped without being terminated");
+            self.cancellation_token.cancel();
         }
     }
 }
