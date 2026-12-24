@@ -1638,7 +1638,7 @@ fn kill_processes_named(names: &[&str]) {
     }
 }
 
-fn start_mouse_daemon(config_path: &Path) {
+pub fn start_mouse_daemon(config_path: &Path) {
     let Some(candidate) = mouse_daemon_exe() else {
         log::warn!("mouse daemon not found");
         return;
@@ -1752,10 +1752,11 @@ fn read_handoff_cfg(config_path: &Path) -> HandoffConfig {
 /// Restart only the mouse daemon so Transfer mode sharing tasks apply.
 pub fn restart_mouse_daemon(config_path: &Path) -> Result<(), String> {
     kill_processes_named(&["lan-mouse.exe", "lan-mouse-windows-x86_64.exe"]);
+    // The hidden layer watcher may start a fresh daemon as soon as the old
+    // one exits. Wait for the port to settle, then make sure a daemon is up;
+    // a second spawn when the watcher won is harmless (it exits as already
+    // running).
     wait_until(|| !mouse_listening(), Duration::from_secs(2));
-    if mouse_listening() {
-        return Err("old mouse daemon did not stop".into());
-    }
     start_mouse_daemon(config_path);
     if !wait_until(mouse_listening, Duration::from_secs(5)) {
         return Err("mouse daemon did not start".into());

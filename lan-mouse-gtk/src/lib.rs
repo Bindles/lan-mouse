@@ -329,6 +329,7 @@ fn build_ui(app: &Application) {
                     }
                     FrontendEvent::Stream(_)
                     | FrontendEvent::SendResult { .. }
+                    | FrontendEvent::DoorReply { .. }
                     | FrontendEvent::GameMode(_) => {}
                 }
             }

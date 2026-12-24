@@ -78,6 +78,8 @@ pub struct Service {
     emulation_status: Status,
     /// game mode keeps the mouse and keyboard on this PC
     game_mode: bool,
+    /// keyboard and mouse sharing is enabled by the user's switch
+    input_sharing: bool,
     /// client that currently owns the captured pointer, if any
     active_capture_client: Option<ClientHandle>,
     /// target chosen by the quick switch hotkey, until capture enters it
@@ -233,6 +235,7 @@ impl Service {
         let emulation = Emulation::new(emulation_backend, listener);
 
         let port = config.port();
+        let input_sharing = config.input_sharing_enabled();
         let service = Self {
             config,
             capture,
@@ -252,6 +255,7 @@ impl Service {
             capture_status: Default::default(),
             emulation_status: Default::default(),
             game_mode: false,
+            input_sharing,
             active_capture_client: None,
             pending_switch: None,
             switching_back: false,
@@ -266,6 +270,7 @@ impl Service {
     }
 
     pub async fn run(&mut self) -> Result<(), ServiceError> {
+        crate::door::spawn_server(self.config.door_settings());
         let active = self.client_manager.active_clients();
         for handle in active.iter() {
             // small hack: `activate_client()` checks, if the client
@@ -456,6 +461,21 @@ impl Service {
                 self.notify_frontend(FrontendEvent::Stream(event));
             }
             FrontendRequest::SwitchClient { key, to } => self.switch_request(key, to),
+            FrontendRequest::Door { id, to, cmd, arg } => {
+                if let Some(tx) = &self.share_tx {
+                    let _ = tx.send(crate::share::ShareCommand::DoorSend { id, to, cmd, arg });
+                } else {
+                    self.notify_frontend(FrontendEvent::DoorReply {
+                        id,
+                        from: String::new(),
+                        to,
+                        ok: false,
+                        answer: None,
+                        error: Some("door is not running".into()),
+                        time_ms: 0,
+                    });
+                }
+            }
         }
     }
 
@@ -748,8 +768,12 @@ impl Service {
                 pos,
                 fingerprint,
             } => {
-                if self.game_mode {
-                    log::info!("game mode: ignoring Enter from {addr}");
+                if self.game_mode || !self.input_sharing {
+                    if !self.input_sharing {
+                        log::info!("input sharing is off: ignoring Enter from {addr}");
+                    } else {
+                        log::info!("game mode: ignoring Enter from {addr}");
+                    }
                     self.emulation.send_leave_event(addr);
                     return;
                 }

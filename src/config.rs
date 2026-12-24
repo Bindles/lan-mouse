@@ -110,6 +110,15 @@ struct ConfigToml {
     /// map Super+Alt+F1/F2/F3 to a PC name or IP; a matching local hostname
     /// means "come back to this PC"
     switch_keys: Option<Vec<TomlSwitchKey>>,
+    /// flock command door: PC name, loopback port and layer name to Lan Mouse peer mapping
+    door: Option<TomlDoor>,
+}
+
+#[derive(Clone, Serialize, Deserialize, Debug, Default, PartialEq)]
+struct TomlDoor {
+    name: Option<String>,
+    port: Option<u16>,
+    peers: Option<HashMap<String, String>>,
 }
 
 #[derive(Clone, Serialize, Deserialize, Debug, Eq, PartialEq)]
@@ -197,6 +206,13 @@ pub enum Command {
     Wake,
     /// share an authorized window with the other PC
     Handoff(crate::handoff::HandoffArgs),
+    /// send a small command to a named PC on the flock layer (ping, name, load)
+    Door(DoorArgs),
+    /// turn keyboard and mouse sharing between PCs on or off (default: off)
+    Input(InputArgs),
+    /// hidden layer watcher: keep the daemon running (started at login)
+    #[command(hide = true)]
+    LayerWatch,
     /// show where Lan Mouse is installed and how the PCs are mapped
     Status(StatusArgs),
     /// show a short message on the other PC
@@ -242,6 +258,39 @@ pub enum Command {
     #[cfg(windows)]
     #[command(hide = true)]
     WinSvc,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct DoorArgs {
+    /// PC name on the layer: asus, legion or chicken
+    pub to: String,
+    /// command: ping, name or load
+    pub command: String,
+    /// optional argument for the command
+    pub arg: Option<String>,
+    /// print one JSON line
+    #[arg(long)]
+    pub json: bool,
+    /// wait this many seconds for the answer
+    #[arg(long, default_value_t = 5)]
+    pub timeout: u64,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+pub enum InputAction {
+    On,
+    Off,
+    Status,
+}
+
+#[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
+pub struct InputArgs {
+    /// on, off or status (default: status)
+    #[arg(value_enum, default_value = "status")]
+    pub action: InputAction,
+    /// print one JSON line
+    #[arg(long)]
+    pub json: bool,
 }
 
 #[derive(ClapArgs, Clone, Debug, Eq, PartialEq)]
@@ -676,15 +725,58 @@ impl Config {
         &self.cert_path
     }
 
-    /// optional input-capture backend override
+    /// flock PC name, door port and layer-name to peer mapping
+    pub fn door_settings(&self) -> crate::door::DoorSettings {
+        let host = crate::handoff::local_name();
+        let mut settings = crate::door::DoorSettings::for_host(&host);
+        if let Some(door) = self.config_toml.as_ref().and_then(|c| c.door.as_ref()) {
+            if let Some(name) = door
+                .name
+                .as_deref()
+                .map(str::trim)
+                .filter(|name| !name.is_empty())
+            {
+                settings.name = name.to_ascii_lowercase();
+            }
+            if let Some(port) = door.port {
+                if port != 0 {
+                    settings.port = port;
+                }
+            }
+            if let Some(peers) = &door.peers {
+                for (name, peer) in peers {
+                    let name = name.trim().to_ascii_lowercase();
+                    let peer = peer.trim();
+                    if !name.is_empty() && !peer.is_empty() {
+                        settings.peers.insert(name, peer.to_string());
+                    }
+                }
+            }
+        }
+        settings
+    }
+
+    /// Keyboard and mouse control between PCs. OFF unless the user's switch
+    /// file (`input-sharing` next to the config) is on.
+    pub fn input_sharing_enabled(&self) -> bool {
+        crate::input::is_on_at(&self.config_path)
+    }
+
+    /// optional input-capture backend override; dummy while input sharing is off
     pub fn capture_backend(&self) -> Option<CaptureBackend> {
+        if !self.input_sharing_enabled() {
+            return Some(CaptureBackend::Dummy);
+        }
         self.args
             .capture_backend
             .or(self.config_toml.as_ref().and_then(|c| c.capture_backend))
     }
 
-    /// optional input-emulation backend override
+    /// optional input-emulation backend override; dummy while input sharing is off
     pub fn emulation_backend(&self) -> Option<EmulationBackend> {
+        if !self.input_sharing_enabled() {
+            return Some(EmulationBackend::Dummy);
+        }
         self.args
             .emulation_backend
             .or(self.config_toml.as_ref().and_then(|c| c.emulation_backend))

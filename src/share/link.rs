@@ -102,7 +102,6 @@ impl Links {
             .map(|(fp, l)| (fp.clone(), l.sender.clone()))
             .collect()
     }
-    #[cfg(test)]
     pub(crate) fn get(&self, fp: &str) -> Option<LinkSender> {
         self.inner.borrow().get(fp).map(|l| l.sender.clone())
     }

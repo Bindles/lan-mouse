@@ -19,6 +19,9 @@ fn reset_session_state() {
 
 pub fn run(config: &Config) -> Result<(), String> {
     reset_session_state();
+    // The only ordinary way input sharing turns on: Alexandra runs `start`
+    // (or clicks Start Lan Mouse).
+    crate::input::write_switch(config, true)?;
     #[cfg(target_os = "linux")]
     crate::handoff::linux::start_basic(config)?;
     #[cfg(windows)]
@@ -30,7 +33,7 @@ pub fn run(config: &Config) -> Result<(), String> {
     }
     #[allow(unreachable_code)]
     {
-        println!("Lan Mouse started: mouse, keyboard and clipboard sharing.");
+        println!("Lan Mouse started: input sharing ON, clipboard sharing on.");
         println!("Transfer mode (files, messages, phone, handoff) and window handoff are off.");
         println!("Check with: lan-mouse status");
         Ok(())

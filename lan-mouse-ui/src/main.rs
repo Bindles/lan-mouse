@@ -1149,7 +1149,9 @@ impl SettingsApp {
                     hide_at: (!active).then(|| Instant::now() + Duration::from_secs(4)),
                 });
             }
-            FrontendEvent::Stream(_) | FrontendEvent::SendResult { .. } => {}
+            FrontendEvent::Stream(_)
+            | FrontendEvent::SendResult { .. }
+            | FrontendEvent::DoorReply { .. } => {}
             FrontendEvent::SwitchResult { message, .. } => {
                 self.status = message;
             }

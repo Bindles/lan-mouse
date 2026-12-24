@@ -283,6 +283,16 @@ pub enum FrontendEvent {
         to: Option<String>,
         message: String,
     },
+    /// answer from a named PC on the flock command door
+    DoorReply {
+        id: String,
+        from: String,
+        to: String,
+        ok: bool,
+        answer: Option<String>,
+        error: Option<String>,
+        time_ms: u64,
+    },
 }
 
 #[derive(Debug, Eq, PartialEq, Clone, Serialize, Deserialize)]
@@ -350,6 +360,13 @@ pub enum FrontendRequest {
     SwitchClient {
         key: Option<String>,
         to: Option<String>,
+    },
+    /// run a small command on a named layer PC (self or a linked peer)
+    Door {
+        id: String,
+        to: String,
+        cmd: String,
+        arg: String,
     },
 }
 

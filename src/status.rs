@@ -34,12 +34,24 @@ pub struct StatusReport {
     /// game mode is on: the mouse and keyboard stay on this PC
     #[serde(default)]
     pub game_mode: bool,
+    /// keyboard and mouse sharing is on (off by default; only the switch enables it)
+    #[serde(default)]
+    pub input_sharing: bool,
+    /// flock command door name and loopback port
+    #[serde(default)]
+    pub door: DoorInfo,
     /// session extras switch (tap F1 for Options or `lan-mouse extras`)
     #[serde(default)]
     pub extras: bool,
     pub data_link: DataLink,
     pub transfer: TransferInfo,
     pub handoff: HandoffInfo,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq, Eq)]
+pub struct DoorInfo {
+    pub name: String,
+    pub port: u16,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -162,6 +174,7 @@ async fn collect(config: &Config) -> StatusReport {
     let extras_on = crate::extras::is_on();
     let clipboard = config.clipboard_enabled();
     let files = crate::extras::allowed(config.file_transfer_enabled());
+    let door = config.door_settings();
 
     StatusReport {
         schema: SCHEMA,
@@ -186,6 +199,11 @@ async fn collect(config: &Config) -> StatusReport {
             connected: input_connected,
         },
         game_mode,
+        input_sharing: config.input_sharing_enabled(),
+        door: DoorInfo {
+            name: door.name,
+            port: door.port,
+        },
         extras: extras_on,
         data_link: DataLink {
             connected: input_connected,
@@ -397,6 +415,18 @@ fn print_human(r: &StatusReport) {
         }
     );
     println!(
+        "Input sharing: {}",
+        if r.input_sharing {
+            "ON - keyboard and mouse can move between PCs"
+        } else {
+            "OFF - keyboard and mouse stay on this PC (turn on: lan-mouse input on)"
+        }
+    );
+    println!(
+        "Flock door: {} on 127.0.0.1:{} (commands: ping, name, load)",
+        r.door.name, r.door.port
+    );
+    println!(
         "Window handoff: {}",
         if r.extras {
             "ON - run: lan-mouse start to return to basics"
@@ -487,6 +517,11 @@ mod tests {
             peers: vec![],
             input: LinkInfo { connected: true },
             game_mode: true,
+            input_sharing: false,
+            door: DoorInfo {
+                name: "asus".into(),
+                port: 4250,
+            },
             extras: false,
             data_link: DataLink {
                 connected: true,
@@ -530,6 +565,9 @@ mod tests {
         assert_eq!(v["peer"]["edge"], "left");
         assert_eq!(v["input"]["connected"], true);
         assert_eq!(v["game_mode"], true);
+        assert_eq!(v["input_sharing"], false);
+        assert_eq!(v["door"]["name"], "asus");
+        assert_eq!(v["door"]["port"], 4250);
         assert_eq!(v["extras"], false);
         assert_eq!(v["data_link"]["connected"], true);
         assert_eq!(v["transfer"]["state"], "idle");

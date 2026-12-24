@@ -49,6 +49,7 @@ pub(crate) struct ShareConfig {
     pub messages: bool,
     pub file_auto_limit: u64,
     pub download_dir: PathBuf,
+    pub door: crate::door::DoorSettings,
 }
 
 impl ShareConfig {
@@ -63,6 +64,7 @@ impl ShareConfig {
             download_dir: config
                 .download_dir()
                 .unwrap_or_else(files::default_download_dir),
+            door: config.door_settings(),
         }
     }
 
@@ -91,6 +93,12 @@ pub(crate) enum ShareCommand {
         open: bool,
     },
     CancelTransfer,
+    DoorSend {
+        id: String,
+        to: String,
+        cmd: String,
+        arg: String,
+    },
 }
 
 /// Returns a command sender for notes, messages and files, if sharing runs.
@@ -223,6 +231,183 @@ impl Share {
             .send(FrontendEvent::SendResult { code, message });
     }
 
+    fn emit_door_reply(&self, reply: crate::door::DoorReply) {
+        let _ = self.event_tx.send(FrontendEvent::DoorReply {
+            id: reply.id,
+            from: reply.from,
+            to: reply.to,
+            ok: reply.ok,
+            answer: reply.answer,
+            error: reply.error,
+            time_ms: reply.time_ms,
+        });
+    }
+
+    fn door_send(&mut self, id: String, to: String, cmd: String, arg: String) {
+        let started = Instant::now();
+        let to = to.trim().to_string();
+        let cmd = cmd.trim().to_string();
+        let arg = arg.trim().to_string();
+        if to.is_empty() || to.len() > 64 {
+            self.emit_door_reply(door_error(id, &to, "missing or bad PC name", started));
+            return;
+        }
+        if cmd.is_empty() || cmd.len() > 32 {
+            self.emit_door_reply(door_error(id, &to, "missing or bad command", started));
+            return;
+        }
+        let (target, peer_hint) = self.config.door.target(&to);
+        if self.config.door.is_local(&target) {
+            let reply = match crate::door::execute_local(&self.config.door.name, &cmd, &arg) {
+                Ok(answer) => crate::door::DoorReply {
+                    v: crate::door::DOOR_VERSION,
+                    id,
+                    from: self.config.door.name.clone(),
+                    to: self.config.door.name.clone(),
+                    ok: true,
+                    answer: Some(answer),
+                    error: None,
+                    time_ms: elapsed_ms(started),
+                },
+                Err(error) => crate::door::DoorReply {
+                    v: crate::door::DOOR_VERSION,
+                    id,
+                    from: self.config.door.name.clone(),
+                    to: self.config.door.name.clone(),
+                    ok: false,
+                    answer: None,
+                    error: Some(error),
+                    time_ms: elapsed_ms(started),
+                },
+            };
+            self.emit_door_reply(reply);
+            return;
+        }
+        let request = crate::door::DoorRequest {
+            v: crate::door::DOOR_VERSION,
+            id: id.clone(),
+            from: self.config.door.name.clone(),
+            to: target.clone(),
+            cmd: cmd.clone(),
+            arg,
+        };
+        let text = match serde_json::to_string(&request) {
+            Ok(text) => text,
+            Err(e) => {
+                self.emit_door_reply(door_error(
+                    id,
+                    &target,
+                    format!("cannot encode request: {e}"),
+                    started,
+                ));
+                return;
+            }
+        };
+        if text.len() > MAX_MESSAGE_BYTES {
+            self.emit_door_reply(door_error(id, &target, "request is too long", started));
+            return;
+        }
+        match self.resolve_link(Some(&peer_hint)) {
+            Ok((_fp, link, _name)) => {
+                link.send(Frame::new(Header::Message {
+                    topic: crate::door::TOPIC_CMD.into(),
+                    text,
+                }));
+                log::info!("door: sent `{cmd}` to {target}");
+            }
+            Err((_code, message)) => {
+                self.emit_door_reply(door_error(id, &target, message, started));
+            }
+        }
+    }
+
+    fn handle_door_frame(&mut self, fp: Fingerprint, topic: &str, text: &str) {
+        if text.len() > MAX_MESSAGE_BYTES {
+            log::warn!(
+                "door message from {} rejected: {} bytes above the limit",
+                short(&fp),
+                text.len()
+            );
+            return;
+        }
+        match topic {
+            crate::door::TOPIC_CMD => {
+                let request: crate::door::DoorRequest = match serde_json::from_str(text) {
+                    Ok(request) => request,
+                    Err(e) => {
+                        log::warn!("door: bad request from {}: {e}", short(&fp));
+                        return;
+                    }
+                };
+                if request.v != crate::door::DOOR_VERSION {
+                    log::warn!(
+                        "door: unsupported version {} from {}",
+                        request.v,
+                        short(&fp)
+                    );
+                    return;
+                }
+                let from = request.from.trim().to_string();
+                if from.is_empty() || from.len() > 64 || request.cmd.len() > 32 {
+                    log::warn!("door: bad request fields from {}", short(&fp));
+                    return;
+                }
+                if !self.config.door.is_local(&request.to) {
+                    log::debug!(
+                        "door: ignoring command for `{}` on {}",
+                        request.to,
+                        self.config.door.name
+                    );
+                    return;
+                }
+                let started = Instant::now();
+                let (ok, answer, error) = match crate::door::execute_local(
+                    &self.config.door.name,
+                    &request.cmd,
+                    &request.arg,
+                ) {
+                    Ok(answer) => (true, Some(answer), None),
+                    Err(error) => (false, None, Some(error)),
+                };
+                let reply = crate::door::DoorReply {
+                    v: crate::door::DOOR_VERSION,
+                    id: request.id.clone(),
+                    from: self.config.door.name.clone(),
+                    to: from.clone(),
+                    ok,
+                    answer,
+                    error,
+                    time_ms: elapsed_ms(started),
+                };
+                let Some(link) = self.links.get(&fp) else {
+                    log::warn!("door: no link back to {}", short(&fp));
+                    return;
+                };
+                match serde_json::to_string(&reply) {
+                    Ok(json) => {
+                        link.send(Frame::new(Header::Message {
+                            topic: crate::door::TOPIC_REPLY.into(),
+                            text: json,
+                        }));
+                        log::info!(
+                            "door: `{}` from {from} -> {}",
+                            request.cmd.trim(),
+                            if ok { "ok" } else { "error" }
+                        );
+                    }
+                    Err(e) => log::warn!("door: cannot encode reply: {e}"),
+                }
+            }
+            crate::door::TOPIC_REPLY => {
+                match serde_json::from_str::<crate::door::DoorReply>(text) {
+                    Ok(reply) => self.emit_door_reply(reply),
+                    Err(e) => log::warn!("door: bad reply from {}: {e}", short(&fp)),
+                }
+            }
+            _ => {}
+        }
+    }
+
     async fn command(&mut self, cmd: ShareCommand) {
         match cmd {
             ShareCommand::Note(text) => {
@@ -233,6 +418,9 @@ impl Share {
                 if let Err((_, message)) = self.send_message(None, "note".into(), text) {
                     log::info!("note not sent: {message}");
                 }
+            }
+            ShareCommand::DoorSend { id, to, cmd, arg } => {
+                self.door_send(id, to, cmd, arg);
             }
             ShareCommand::SendMessage { to, topic, text } => {
                 let (code, message) = match self.send_message(to.as_deref(), topic, text) {
@@ -404,14 +592,14 @@ impl Share {
         topic: String,
         text: String,
     ) -> Result<String, (u8, String)> {
-        if !self.config.messages_enabled() {
+        let topic = topic.trim().to_string();
+        if !crate::door::is_door_topic(&topic) && !self.config.messages_enabled() {
             return Err((
                 2,
                 "messages are off. Tap F1 and turn on Transfer mode in Options for this session."
                     .into(),
             ));
         }
-        let topic = topic.trim().to_string();
         if topic.is_empty() {
             return Err((3, "topic is empty".into()));
         }
@@ -648,6 +836,10 @@ impl Share {
                 tokio::task::spawn_blocking(move || notify_note(&body));
             }
             Header::Message { topic, text } => {
+                if crate::door::is_door_topic(&topic) {
+                    self.handle_door_frame(fp, &topic, &text);
+                    return;
+                }
                 if !self.config.messages_enabled() {
                     log::debug!("message from {} ignored: extras are off", short(&fp));
                     return;
@@ -933,6 +1125,28 @@ fn first_root_name(roots: &[PathBuf]) -> String {
         .and_then(|p| p.file_name())
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_default()
+}
+
+fn elapsed_ms(started: Instant) -> u64 {
+    started.elapsed().as_millis().min(u64::MAX as u128) as u64
+}
+
+fn door_error(
+    id: String,
+    to: &str,
+    error: impl Into<String>,
+    started: Instant,
+) -> crate::door::DoorReply {
+    crate::door::DoorReply {
+        v: crate::door::DOOR_VERSION,
+        id,
+        from: String::new(),
+        to: to.to_string(),
+        ok: false,
+        answer: None,
+        error: Some(error.into()),
+        time_ms: elapsed_ms(started),
+    }
 }
 
 fn truncate_utf8(text: &str, max: usize) -> &str {

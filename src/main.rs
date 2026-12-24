@@ -85,6 +85,23 @@ fn run() -> Result<(), LanMouseError> {
                 Command::Wake => lan_mouse::wake::run(&config).map_err(io::Error::other)?,
                 Command::Handoff(args) => lan_mouse::handoff::run(args, &config)
                     .map_err(|e| io::Error::other(e.to_string()))?,
+                Command::Door(args) => match lan_mouse::door::run_cli(&config, args) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        eprintln!("{e}");
+                        process::exit(1);
+                    }
+                },
+                Command::Input(args) => match lan_mouse::input::run(&config, args) {
+                    Ok(()) => {}
+                    Err(e) => {
+                        eprintln!("{e}");
+                        process::exit(1);
+                    }
+                },
+                Command::LayerWatch => {
+                    lan_mouse::layer::watch(&config).map_err(io::Error::other)?
+                }
                 Command::Status(args) => run_async(run_status(config, args))?,
                 Command::Note(args) => run_async(lan_mouse_cli::note(args.text))?,
                 Command::Send(args) => match run_bus(lan_mouse::bus::send(args)) {
@@ -253,12 +270,22 @@ async fn run_status(config: Config, args: config::StatusArgs) -> Result<(), io::
 async fn run_service(config: Config) -> Result<(), ServiceError> {
     let release_bind = config.release_bind();
     let config_path = config.config_path().to_owned();
+    let input_sharing = config.input_sharing_enabled();
     #[cfg(windows)]
     lan_mouse::handoff::windows::write_daemon_marker(&config_path);
     let mut service = Service::new(config).await?;
     #[cfg(windows)]
-    if let Err(e) = lan_mouse::hotkey::start_windows_listener() {
-        log::warn!("could not start the Windows F1 listener: {e}");
+    if input_sharing {
+        if let Err(e) = lan_mouse::hotkey::start_windows_listener() {
+            log::warn!("could not start the Windows F1 listener: {e}");
+        }
+    }
+    if input_sharing {
+        log::info!("Input sharing: ON. Keyboard and mouse can move between PCs");
+    } else {
+        log::info!(
+            "Input sharing: OFF. Keyboard and mouse stay on this PC; layer, door and clipboard run"
+        );
     }
     if lan_mouse::extras::is_on() {
         let by = lan_mouse::extras::turned_on_by().unwrap_or_else(|| "unknown".into());
@@ -268,7 +295,7 @@ async fn run_service(config: Config) -> Result<(), ServiceError> {
         }
     } else {
         log::info!(
-            "Window handoff: OFF. Mouse, keyboard and clipboard sharing run; files, messages and phone page are off"
+            "Window handoff: OFF. Clipboard sharing runs; files, messages and phone page are off"
         );
     }
     log::info!("using config: {config_path:?}");
