@@ -134,7 +134,9 @@ impl LanMouseListener {
                         _ = sleep => continue,
                         c = listener.accept() => match c {
                             Ok((conn, addr)) => {
-                                log::info!("dtls client connected, ip: {addr}");
+                                crate::connect::log_throttled(log::Level::Info, "dtls_connected", || {
+                                    format!("dtls client connected, ip: {addr}")
+                                });
                                 let mut conns = conns_clone.lock().await;
                                 conns.push((addr, conn.clone()));
                                 let dtls_conn: &DTLSConn = conn.as_any().downcast_ref().expect("dtls conn");
@@ -298,7 +300,9 @@ async fn read_loop(
             }
         }
     }
-    log::info!("dtls client disconnected {addr:?}");
+    crate::connect::log_throttled(log::Level::Info, "dtls_disconnected", || {
+        format!("dtls client disconnected {addr:?}")
+    });
     let still_connected = {
         let mut conns = conns.lock().await;
         if let Some(index) = conns

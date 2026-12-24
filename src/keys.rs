@@ -47,6 +47,10 @@ pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'
             "SUPER + ALT + F3",
             "Switch to the F3 PC (default: second connected PC).",
         ),
+        (
+            "SUPER + ALT + F4",
+            "Lock the mouse to this PC (on/off). Same as Command Center and `lan-mouse game toggle`.",
+        ),
         ("SUPER + K", "Open all Omarchy keys."),
         (
             "Clipboard",
@@ -238,6 +242,7 @@ mod tests {
         assert!(rows.iter().any(|(k, _)| *k == "SUPER + ALT + F1"));
         assert!(rows.iter().any(|(k, _)| *k == "SUPER + ALT + F2"));
         assert!(rows.iter().any(|(k, _)| *k == "SUPER + ALT + F3"));
+        assert!(rows.iter().any(|(k, _)| *k == "SUPER + ALT + F4"));
         assert!(keys_text(true, Some(true)).contains("Transfer mode: ON"));
         let json: serde_json::Value = serde_json::from_str(&keys_json(false, None)).unwrap();
         assert_eq!(json["extras"], false);

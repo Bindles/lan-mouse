@@ -45,10 +45,10 @@ pub(crate) enum LanMouseConnectionError {
 /// Keep one failed attempt short so a peer that is restarting is picked up
 /// again quickly instead of stalling edge capture for 5 s at a time.
 const DEFAULT_CONNECTION_TIMEOUT: Duration = Duration::from_secs(2);
-const INITIAL_RETRY_DELAY: Duration = Duration::from_secs(1);
+const INITIAL_RETRY_DELAY: Duration = Duration::from_millis(250);
 /// Cap the reconnect delay low enough that a restarted peer is picked up
 /// again within a few seconds without user input.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(5);
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(2);
 const HEARTBEAT_INTERVAL: Duration = Duration::from_millis(500);
 /// Tolerate short Wi-Fi and peer stalls before dropping the link. Capture
 /// stays active through a brief pause instead of being released.
@@ -67,7 +67,7 @@ thread_local! {
     static LOG_THROTTLE: LogThrottle = RefCell::new(HashMap::new());
 }
 
-fn log_throttled(level: log::Level, tag: &'static str, msg: impl FnOnce() -> String) {
+pub(crate) fn log_throttled(level: log::Level, tag: &'static str, msg: impl FnOnce() -> String) {
     LOG_THROTTLE.with(|cache| {
         let mut cache = cache.borrow_mut();
         let now = std::time::Instant::now();
@@ -616,9 +616,9 @@ mod tests {
                     assert!(connection.send(ProtoEvent::Ping, handle).await.is_err());
                 }
                 let mut previous = query_times.recv().await.unwrap();
-                for delay in [1, 2, 4, 5, 5, 5, 5] {
+                for delay in [250, 500, 1000, 2000, 2000, 2000, 2000] {
                     let now = query_times.recv().await.unwrap();
-                    assert_eq!(now.duration_since(previous), Duration::from_secs(delay));
+                    assert_eq!(now.duration_since(previous), Duration::from_millis(delay));
                     previous = now;
                 }
                 clients.deactivate_client(handle);

@@ -88,6 +88,12 @@ pub fn key_from_scancode(key: u32) -> Option<&'static str> {
     }
 }
 
+/// Linux scancode for F4, the mouse lock key (Super+Alt+F4). F1..F3 stay
+/// quick-switch keys; F3 stays free for the Legion.
+pub fn is_lock_scancode(key: u32) -> bool {
+    key == input_event::scancode::Linux::KeyF4 as u32
+}
+
 /// Normalise `f1`/`F2` style key names.
 pub fn normalize_key(key: &str) -> Result<String, String> {
     let key = key.trim().to_ascii_lowercase();
@@ -338,6 +344,10 @@ mod tests {
             key_from_scancode(input_event::scancode::Linux::KeyF4 as u32),
             None
         );
+        assert!(is_lock_scancode(input_event::scancode::Linux::KeyF4 as u32));
+        assert!(!is_lock_scancode(
+            input_event::scancode::Linux::KeyF3 as u32
+        ));
         assert_eq!(normalize_key("F2").unwrap(), "f2");
         assert!(normalize_key("f4").is_err());
     }

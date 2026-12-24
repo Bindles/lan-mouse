@@ -31,6 +31,11 @@ launcher (Linux desktop entry; Windows Desktop and Start Menu shortcut), keeps
 Linux login start enabled, and only starts the handoff service/daemon when
 Transfer mode is on for this session.
 
+Super+Alt+F4 toggles the mouse lock (Game mode): edge crossings and incoming
+control are refused while it is on. `lan-mouse game toggle` does the same, and
+`lan-mouse keys` lists it. F4 is not a quick-switch key, so F3 stays free for
+the Legion.
+
 Super+Alt+F1/F2/F3 are the quick switch chords: one PC per key, not a cycle.
 `switch_keys` in `config.toml` maps each key to a peer hostname or IP; a local
 hostname (or `this`) means "come back to this PC". With no mapping, F1 is this

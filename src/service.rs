@@ -864,6 +864,10 @@ impl Service {
                 self.spawn_hook_command(handle, HookKind::Leave);
             }
             ICaptureEvent::SwitchRequested(key) => self.switch_request(Some(key), None),
+            ICaptureEvent::LockRequested => {
+                let on = !self.game_mode;
+                self.set_game_mode(on);
+            }
         }
     }
 

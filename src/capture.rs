@@ -47,6 +47,8 @@ pub(crate) enum ICaptureEvent {
     ClientLeft(u64),
     /// A local Super+Alt+F1/F2/F3 chord was pressed while capturing input.
     SwitchRequested(String),
+    /// The local Super+Alt+F4 chord asked to lock or unlock the mouse.
+    LockRequested,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -625,12 +627,15 @@ impl CaptureTask {
             return Ok(());
         }
 
-        // Super+Alt+F1/F2/F3 switch PCs while input is captured. The
-        // compositor shortcut inhibitor hides these chords from Hyprland.
+        // Super+Alt+F1/F2/F3 switch PCs and Super+Alt+F4 locks the mouse
+        // while input is captured. The compositor shortcut inhibitor hides
+        // these chords from Hyprland.
         if let CaptureEvent::Input(Event::Keyboard(KeyboardEvent::Key { key, state: 1, .. })) =
             &event
         {
-            if let Some(slot) = crate::switch::key_from_scancode(*key) {
+            let slot = crate::switch::key_from_scancode(*key);
+            let lock = crate::switch::is_lock_scancode(*key);
+            if slot.is_some() || lock {
                 let meta = capture.keys_pressed(&[scancode::Linux::KeyLeftMeta]);
                 let alt = capture.keys_pressed(&[scancode::Linux::KeyLeftAlt])
                     || capture.keys_pressed(&[scancode::Linux::KeyRightalt]);
@@ -641,9 +646,11 @@ impl CaptureTask {
                     {
                         self.last_switch_hotkey = Some(Instant::now());
                         self.pending_input.clear();
-                        self.event_tx
-                            .send(ICaptureEvent::SwitchRequested(slot.to_string()))
-                            .expect("channel closed");
+                        let event = match slot {
+                            Some(slot) => ICaptureEvent::SwitchRequested(slot.to_string()),
+                            None => ICaptureEvent::LockRequested,
+                        };
+                        self.event_tx.send(event).expect("channel closed");
                     }
                     return Ok(());
                 }
@@ -713,9 +720,11 @@ impl CaptureTask {
         }
 
         // A drag (left button held) or the edge drop tab must stay on this PC.
-        // Do not forward the pointer across the edge mid-drag.
-        if let Some(block) = capture_block_at(pos) {
-            if event == CaptureEvent::Begin {
+        // Only check the marker files when a capture starts: checking on every
+        // pointer event added four file reads per movement and could drop an
+        // active drag in the middle of a click.
+        if event == CaptureEvent::Begin {
+            if let Some(block) = capture_block_at(pos) {
                 match block {
                     CaptureBlock::LeftHeld => {
                         log::info!("capture: left button held on {pos}, keeping pointer on this PC")
@@ -724,16 +733,18 @@ impl CaptureTask {
                         log::info!("capture: drop tab armed on {pos}, keeping pointer on this PC")
                     }
                 }
+                self.pending_input.clear();
+                return capture.release().await;
             }
-            self.pending_input.clear();
-            return capture.release().await;
         }
 
         // If the peer link is down, do not grab the pointer at the edge. It
         // would be released again right away and can feel stuck at the edge.
         if !self.conn.is_connected(handle) {
             if event == CaptureEvent::Begin {
-                log::warn!("capture: peer not connected on {pos}, staying on this PC");
+                crate::connect::log_throttled(log::Level::Warn, "peer_not_connected", || {
+                    format!("capture: peer not connected on {pos}, staying on this PC")
+                });
             }
             self.pending_input.clear();
             return capture.release().await;
