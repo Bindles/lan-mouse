@@ -167,6 +167,10 @@ impl IncomingBarriers {
 
     /// Remove barriers matching `addr`. Returns the removed handles and their
     /// peer addresses.
+    fn addrs(&self) -> Vec<SocketAddr> {
+        self.info.values().map(|i| i.addr).collect()
+    }
+
     fn remove_addr(&mut self, addr: SocketAddr) -> Vec<(ClientHandle, SocketAddr)> {
         // Match by peer IP too: a Leave can arrive from a new source port
         // after a reconnect. Left unmatched, the old barrier stays on the
@@ -459,10 +463,6 @@ impl Service {
     /// Super+Alt+F1/F2/F3. With no target, cycles through connected peers or
     /// comes back here when controlling a peer.
     fn switch_request(&mut self, key: Option<String>, to: Option<String>) {
-        if self.game_mode {
-            self.refuse_switch("Game mode is on. Switch is off.");
-            return;
-        }
         if key.is_some() && to.is_some() {
             self.refuse_switch("Use either a switch key or a target PC, not both.");
             return;
@@ -483,6 +483,10 @@ impl Service {
         }
         if self.active_capture_client.is_some() {
             self.switch_to_local(&local);
+            return;
+        }
+        if self.game_mode {
+            self.refuse_switch("Game mode is on. Switch is off.");
             return;
         }
         let candidates: Vec<ClientHandle> = self
@@ -518,7 +522,13 @@ impl Service {
         };
         match target {
             crate::switch::KeyTarget::Local => self.switch_to_local(local),
-            crate::switch::KeyTarget::Peer(peer) => self.switch_to_peer(&peer, local),
+            crate::switch::KeyTarget::Peer(peer) => {
+                if self.game_mode {
+                    self.refuse_switch("Game mode is on. Switch is off.");
+                } else {
+                    self.switch_to_peer(&peer, local);
+                }
+            }
         }
     }
 
@@ -528,9 +538,24 @@ impl Service {
         // capture on the peer.
         let pending = self.pending_switch.take().is_some();
         self.resume_after_return = None;
-        if self.active_capture_client.is_some() || pending {
+        let controlling = self.active_capture_client.is_some() || pending;
+        if controlling {
             self.switching_back = self.active_capture_client.is_some();
             self.capture.release();
+        }
+        // Another PC controls this one right now: give the mouse back to this
+        // PC. Tell the peer to release and clear its return barrier on the
+        // edge so local input works at once.
+        let incoming = self.incoming.addrs();
+        for addr in &incoming {
+            self.emulation.send_leave_event(*addr);
+        }
+        for addr in &incoming {
+            if let Some(removed) = self.remove_incoming(*addr) {
+                self.notify_frontend(FrontendEvent::IncomingDisconnected(removed));
+            }
+        }
+        if controlling || !incoming.is_empty() {
             self.send_switch_result(true, Some(local.to_string()), format!("Back on {local}"));
         } else {
             self.send_switch_result(true, Some(local.to_string()), format!("Already on {local}"));
@@ -538,6 +563,10 @@ impl Service {
     }
 
     fn switch_to_peer(&mut self, peer: &str, local: &str) {
+        if self.game_mode {
+            self.refuse_switch("Game mode is on. Switch is off.");
+            return;
+        }
         let clients = self.peers_for_lookup();
         match crate::switch::resolve_peer(peer, local, &clients) {
             crate::switch::SwitchTarget::Local => self.switch_to_local(local),
@@ -637,11 +666,14 @@ impl Service {
         self.client_manager
             .get_state(handle)
             .map(|(config, _)| {
-                config
-                    .hostname
-                    .filter(|name| !name.trim().is_empty())
-                    .or_else(|| config.fix_ips.first().map(|ip| ip.to_string()))
-                    .unwrap_or_else(|| format!("PC {}", handle + 1))
+                let ips: Vec<String> = config.fix_ips.iter().map(ToString::to_string).collect();
+                match config.hostname.filter(|name| !name.trim().is_empty()) {
+                    Some(host) => crate::switch::display_name(&host, &ips),
+                    None => ips
+                        .first()
+                        .cloned()
+                        .unwrap_or_else(|| format!("PC {}", handle + 1)),
+                }
             })
             .unwrap_or_else(|| "unknown PC".to_string())
     }

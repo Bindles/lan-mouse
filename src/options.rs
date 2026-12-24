@@ -618,11 +618,11 @@ fn show_window() -> Result<(), String> {
         let game_head = gtk::Box::new(gtk::Orientation::Horizontal, 10);
         let game_text = gtk::Box::new(gtk::Orientation::Vertical, 2);
         game_text.set_hexpand(true);
-        let game_title = gtk::Label::new(Some("Game mode"));
+        let game_title = gtk::Label::new(Some("Lock mouse (Game mode)"));
         game_title.add_css_class("opt-card-title");
         game_title.set_xalign(0.0);
         let game_desc = gtk::Label::new(Some(
-            "Lock the mouse and keyboard to this PC. Stays on until you turn it off.",
+            "Lock the mouse and keyboard to this PC. Press Super+Alt+F4 or use this switch. Stays on until you turn it off.",
         ));
         game_desc.add_css_class("opt-desc");
         game_desc.set_xalign(0.0);
@@ -631,7 +631,9 @@ fn show_window() -> Result<(), String> {
         game_text.append(&game_desc);
         let game_switch = gtk::Switch::new();
         game_switch.set_valign(gtk::Align::Center);
-        game_switch.set_tooltip_text(Some("Turn Game mode on or off. Tap F1 opens Options."));
+        game_switch.set_tooltip_text(Some(
+            "Turn the mouse lock on or off. Same as Super+Alt+F4. Tap F1 opens Options.",
+        ));
         game_head.append(&game_text);
         game_head.append(&game_switch);
         let game_state = gtk::Label::new(Some("Off"));

@@ -1056,7 +1056,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
                 ),
             ));
             container.append(&info_row(
-                "Game mode",
+                "Lock mouse (Super+Alt+F4)",
                 if st.game_mode {
                     "on - mouse stays on this PC"
                 } else {
@@ -3154,7 +3154,7 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         title.add_css_class("title-xl");
         title.set_xalign(0.0);
         let subtitle = gtk::Label::new(Some(
-            "Network and device command center. Find devices, fix links, message your desk and run commands in one place.",
+            "Network and device command center. Quick keys: Super+Alt+F1 pon, F2 chicken, F3 stephen, F4 lock mouse. Find devices, fix links, message your desk and run commands in one place.",
         ));
         subtitle.add_css_class("subtitle");
         subtitle.set_xalign(0.0);
@@ -3171,14 +3171,31 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         pill.add_css_class("pill-off");
         let game_btn = gtk::Button::with_label(game_mode_label(false));
         game_btn.set_tooltip_text(Some(
-            "Lock the mouse and keyboard to this PC. Click to toggle. Edge switching is off while the mouse is locked.",
+            "Lock the mouse and keyboard to this PC. Click or press Super+Alt+F4 to toggle. Edge switching is off while the mouse is locked.",
         ));
         let extras_btn = gtk::Button::with_label(extras_label(false));
         extras_btn.set_tooltip_text(Some(
             "Risky features: drag-and-drop files, drag-and-drop windows, clipboard sync, desk messages and remote prompts, and the phone page. Off by default. Click while OFF to confirm and turn them on. Click while ON to turn them off.",
         ));
+        let mut header_switch_btns: Vec<(gtk::Button, String)> = Vec::new();
+        for (peer, key) in [("pon", "F1"), ("chicken", "F2"), ("stephen", "F3")] {
+            let btn = gtk::Button::with_label(peer);
+            btn.set_tooltip_text(Some(&format!(
+                "Go to {peer} (Super+Alt+{key}). On {peer}, this key gives the mouse back to {peer}."
+            )));
+            header_switch_btns.push((btn.clone(), peer.to_string()));
+            right.append(&btn);
+        }
+        let back_btn = gtk::Button::with_label("Back here");
+        back_btn.set_tooltip_text(Some(
+            "Give the mouse back to this PC (lan-mouse switch --to this).",
+        ));
+        header_switch_btns.push((back_btn.clone(), "this".to_string()));
+        right.append(&back_btn);
         let keys_btn = gtk::Button::with_label("Keys [Super+F1]");
-        keys_btn.set_tooltip_text(Some("Open the Lan Mouse key sheet."));
+        keys_btn.set_tooltip_text(Some(
+            "Open the Lan Mouse key sheet with the PCs, lock and all keys.",
+        ));
         let refresh_btn = gtk::Button::with_label("Refresh");
         let fix_btn = gtk::Button::with_label("Start Lan Mouse");
         fix_btn.set_tooltip_text(Some(
@@ -3552,6 +3569,26 @@ progressbar.bar-good > trough > progress { background-color: #3ddc84; }
         }
 
         // Header buttons
+        for (btn, target) in header_switch_btns {
+            let st = state.clone();
+            btn.connect_clicked(move |_| {
+                let text = if target == "this" {
+                    "Giving the mouse back to this PC...".to_string()
+                } else {
+                    format!("Switching to {target}...")
+                };
+                run_action(
+                    &st,
+                    vec![
+                        "switch".into(),
+                        "--to".into(),
+                        target.clone(),
+                        "--json".into(),
+                    ],
+                    &text,
+                );
+            });
+        }
         {
             let st = state.clone();
             game_btn.connect_clicked(move |_| start_game_mode(&st));

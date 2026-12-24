@@ -372,8 +372,12 @@ impl ListenTask {
                 request = self.request_rx.recv() => match request.expect("channel closed") {
                     // reenable emulation
                     EmulationRequest::Reenable => self.emulation_proxy.reenable(),
-                    // notify the other end that we hit a barrier (should release capture)
-                    EmulationRequest::Release(addr) => self.listener.reply(addr, ProtoEvent::Leave(0)).await,
+                    // Ask the other end to release capture and drop its control here.
+                    EmulationRequest::Release(addr) => {
+                        self.enter_gate.leave(addr);
+                        self.emulation_proxy.remove(addr);
+                        self.listener.reply(addr, ProtoEvent::Leave(0)).await;
+                    }
                     EmulationRequest::OutgoingEnter(ip) => {
                         self.outgoing_entered.insert(ip);
                     }

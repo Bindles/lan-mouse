@@ -248,7 +248,11 @@ pub fn start_windows_listener() -> std::io::Result<()> {
         .name("lan-mouse-switch".into())
         .spawn(move || {
             while let Ok(key) = switch_rx.recv() {
-                crate::switch::send_switch_request(Some(key));
+                if key == "f4" {
+                    crate::switch::send_lock_request();
+                } else {
+                    crate::switch::send_switch_request(Some(key));
+                }
             }
         })?;
     Ok(())

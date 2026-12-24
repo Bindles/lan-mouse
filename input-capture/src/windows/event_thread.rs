@@ -18,8 +18,8 @@ use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::core::{PCWSTR, w};
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F2, VK_F3, VK_LBUTTON, VK_LWIN, VK_MENU, VK_RWIN,
-    VK_SHIFT,
+    GetAsyncKeyState, VK_CONTROL, VK_F1, VK_F2, VK_F3, VK_F4, VK_LBUTTON, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, CreateWindowExW, DispatchMessageW, EDD_GET_DEVICE_INTERFACE_NAME, GetCursorPos,
@@ -658,7 +658,8 @@ unsafe extern "system" fn mouse_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
 }
 
 unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-    // Super+Alt+F1/F2/F3 switch to the mapped PC (F1 = this PC by default).
+    // Super+Alt+F1/F2/F3 switch to the mapped PC (default F1 pon, F2 chicken,
+    // F3 stephen) and Super+Alt+F4 locks or unlocks the mouse on this PC.
     // Works before capture and while this PC controls the other PC. Injected
     // keys from the other PC are ignored, so a game on this PC does not
     // trigger it while the other PC controls this one.
@@ -668,6 +669,7 @@ unsafe extern "system" fn kybrd_proc(ncode: i32, wparam: WPARAM, lparam: LPARAM)
             v if v == VK_F1.0 as u32 => Some("f1"),
             v if v == VK_F2.0 as u32 => Some("f2"),
             v if v == VK_F3.0 as u32 => Some("f3"),
+            v if v == VK_F4.0 as u32 => Some("f4"),
             _ => None,
         };
         if let Some(slot) = slot {

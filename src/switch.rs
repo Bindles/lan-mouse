@@ -1,9 +1,11 @@
 //! Quick switch: move the pointer to another PC without crossing the screen edge.
 //!
-//! Super+Alt+F1/F2/F3 map to one PC each (`[switch_keys]` in config.toml):
-//! F1 = this PC ("come back here"), F2 = first peer, F3 = second peer by
-//! default. Explicit mappings win. `lan-mouse switch` with no target cycles
-//! through connected peers, and `lan-mouse switch --to <peer>` targets one PC.
+//! Super+Alt+F1/F2/F3 map to one PC each (`[switch_keys]` in config.toml).
+//! By default F1 = pon (the ASUS), F2 = chicken (the 11400 PC) and F3 = stephen
+//! (the Legion). Explicit mappings win. Pressing the key that belongs to the PC
+//! you are on gives control back to that PC. `lan-mouse switch` with no target
+//! cycles through connected peers, and `lan-mouse switch --to <peer>` targets
+//! one PC.
 //!
 //! On Linux the Hyprland binding calls `lan-mouse switch --key f2`, and the
 //! capture task also catches the chord while input is captured. On Windows the
@@ -103,7 +105,42 @@ pub fn normalize_key(key: &str) -> Result<String, String> {
     }
 }
 
-/// Resolve a PC name, IP or local name. Matching is case-insensitive.
+/// Nickname of a PC from its host name and/or IP list. The three desk PCs:
+/// pon = ASUS (10.0.0.184), stephen = Legion (10.0.0.168), chicken = 11400 PC.
+pub fn nickname_for(hostname: &str, ips: &[String]) -> Option<&'static str> {
+    let host = hostname.trim().to_ascii_lowercase();
+    let has_ip = |want: &str| ips.iter().any(|ip| ip.trim() == want);
+    if host == "pon" || host.contains("asus") || has_ip("10.0.0.184") {
+        Some("pon")
+    } else if host == "stephen" || host.contains("legion") || has_ip("10.0.0.168") {
+        Some("stephen")
+    } else if host == "chicken" || host.contains("chicken") {
+        Some("chicken")
+    } else {
+        None
+    }
+}
+
+/// Name shown in logs, notes and the UI: the nickname when the PC is one of
+/// the three desk PCs, else the original host name.
+pub fn display_name(hostname: &str, ips: &[String]) -> String {
+    match nickname_for(hostname, ips) {
+        Some(nick) => nick.to_string(),
+        None => hostname.to_string(),
+    }
+}
+
+/// Default PC for a switch key: F1 = pon, F2 = chicken, F3 = stephen.
+pub fn default_key_peer(key: &str) -> Option<&'static str> {
+    match key {
+        "f1" => Some("pon"),
+        "f2" => Some("chicken"),
+        "f3" => Some("stephen"),
+        _ => None,
+    }
+}
+
+/// Resolve a PC name, nickname, IP or local name. Matching is case-insensitive.
 pub fn resolve_peer(
     name: &str,
     local_name: &str,
@@ -118,39 +155,33 @@ pub fn resolve_peer(
     if matches!(want.as_str(), "this" | "local" | "here") || want == local || want == local_short {
         return SwitchTarget::Local;
     }
+    let matches = |host: &str, ips: &[String]| {
+        let host = host.trim().to_ascii_lowercase();
+        let host_short = host.split('.').next().unwrap_or(host.as_str());
+        host == want
+            || host_short == want
+            || ips.iter().any(|ip| ip.trim().eq_ignore_ascii_case(&want))
+            || nickname_for(&host, ips) == Some(want.as_str())
+    };
     clients
         .iter()
-        .find(|(_, host, ips)| {
-            let host = host.trim().to_ascii_lowercase();
-            let host_short = host.split('.').next().unwrap_or(host.as_str());
-            host == want
-                || host_short == want
-                || ips.iter().any(|ip| ip.trim().eq_ignore_ascii_case(&want))
-        })
+        .find(|(_, host, ips)| matches(host, ips))
         .map(|(handle, _, _)| SwitchTarget::Client(*handle))
         .unwrap_or(SwitchTarget::NotFound)
 }
 
-/// Resolve a key slot. An explicit mapping wins; with no mapping, F1 is this PC,
-/// F2 is the first connected peer and F3 the second, ordered by handle.
+/// Resolve a key slot. An explicit mapping wins; with no mapping, F1 = pon,
+/// F2 = chicken and F3 = stephen. If the key names the PC you are on,
+/// `resolve_peer` turns it into `Local` and gives control back to this PC.
 pub fn key_target(
     key: &str,
     configured: Option<&str>,
-    connected_peers: &[(ClientHandle, String)],
+    _connected_peers: &[(ClientHandle, String)],
 ) -> Option<KeyTarget> {
     if let Some(peer) = configured.map(str::trim).filter(|peer| !peer.is_empty()) {
         return Some(KeyTarget::Peer(peer.to_string()));
     }
-    match key {
-        "f1" => Some(KeyTarget::Local),
-        "f2" => connected_peers
-            .first()
-            .map(|(_, name)| KeyTarget::Peer(name.clone())),
-        "f3" => connected_peers
-            .get(1)
-            .map(|(_, name)| KeyTarget::Peer(name.clone())),
-        _ => None,
-    }
+    default_key_peer(key).map(|peer| KeyTarget::Peer(peer.to_string()))
 }
 
 /// Warp target on the monitor that owns the requested screen edge.
@@ -248,6 +279,15 @@ pub(crate) fn send_switch_request(key: Option<String>) {
         return;
     };
     let _ = tx.request(FrontendRequest::SwitchClient { key, to: None });
+}
+
+/// Best-effort IPC mouse lock toggle used by the Windows Super+Alt+F4 hook.
+#[cfg(windows)]
+pub(crate) fn send_lock_request() {
+    let Ok((_rx, mut tx)) = lan_mouse_ipc::try_connect() else {
+        return;
+    };
+    let _ = tx.request(FrontendRequest::ToggleGameMode);
 }
 
 async fn request_switch(
@@ -358,16 +398,19 @@ mod tests {
             (0, "ASUS-TUF-Z790".to_string()),
             (1, "buffy-legion".to_string()),
         ];
-        assert_eq!(key_target("f1", None, &connected), Some(KeyTarget::Local));
+        assert_eq!(
+            key_target("f1", None, &connected),
+            Some(KeyTarget::Peer("pon".into()))
+        );
         assert_eq!(
             key_target("f2", None, &connected),
-            Some(KeyTarget::Peer("ASUS-TUF-Z790".into()))
+            Some(KeyTarget::Peer("chicken".into()))
         );
         assert_eq!(
             key_target("f3", None, &connected),
-            Some(KeyTarget::Peer("buffy-legion".into()))
+            Some(KeyTarget::Peer("stephen".into()))
         );
-        assert_eq!(key_target("f3", None, &connected[..1]), None);
+        assert_eq!(key_target("f4", None, &connected), None);
         assert_eq!(
             key_target("f1", Some("bindles-alienware-aurorar13"), &connected),
             Some(KeyTarget::Peer("bindles-alienware-aurorar13".into()))
@@ -376,6 +419,40 @@ mod tests {
             key_target("f2", Some("ASUS-TUF-Z790"), &[]),
             Some(KeyTarget::Peer("ASUS-TUF-Z790".into()))
         );
+    }
+
+    #[test]
+    fn nicknames_match_the_three_desk_pcs() {
+        let clients = vec![
+            (0, "ASUS-TUF-Z790".into(), vec!["10.0.0.184".into()]),
+            (1, "chicken".into(), vec!["10.0.0.190".into()]),
+            (2, "buffy-legion".into(), vec!["10.0.0.168".into()]),
+        ];
+        let local = "bindles-alienware-aurorar13";
+        assert_eq!(
+            resolve_peer("pon", local, &clients),
+            SwitchTarget::Client(0)
+        );
+        assert_eq!(
+            resolve_peer("chicken", local, &clients),
+            SwitchTarget::Client(1)
+        );
+        assert_eq!(
+            resolve_peer("stephen", local, &clients),
+            SwitchTarget::Client(2)
+        );
+        assert_eq!(
+            resolve_peer("chicken", "chicken", &clients),
+            SwitchTarget::Local
+        );
+        assert_eq!(
+            resolve_peer("stephen", "stephen", &clients),
+            SwitchTarget::Local
+        );
+        assert_eq!(display_name("ASUS-TUF-Z790", &[]), "pon");
+        assert_eq!(display_name("buffy-legion", &[]), "stephen");
+        assert_eq!(display_name("chicken", &[]), "chicken");
+        assert_eq!(display_name("other", &[]), "other");
     }
 
     #[test]

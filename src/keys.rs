@@ -37,19 +37,19 @@ pub fn key_rows(extras_on: bool, _locked: Option<bool>) -> Vec<(&'static str, &'
         ("SUPER + F1", "Open this key sheet."),
         (
             "SUPER + ALT + F1",
-            "Come back to this PC (or the PC mapped to F1 in switch_keys).",
+            "Go to pon (ASUS 10.0.0.184). On pon this key gives the mouse back to pon.",
         ),
         (
             "SUPER + ALT + F2",
-            "Switch to the F2 PC (default: first connected PC). `lan-mouse switch` cycles.",
+            "Go to chicken (girlfriend's PC, the 11400). On chicken this key gives the mouse back to chicken.",
         ),
         (
             "SUPER + ALT + F3",
-            "Switch to the F3 PC (default: second connected PC).",
+            "Go to stephen (Legion 10.0.0.168). On stephen this key gives the mouse back to stephen.",
         ),
         (
             "SUPER + ALT + F4",
-            "Lock the mouse to this PC (on/off). Same as Command Center and `lan-mouse game toggle`.",
+            "Lock the mouse to this PC (on/off). Works on Linux and Windows. Same as Command Center and `lan-mouse game toggle`.",
         ),
         ("SUPER + K", "Open all Omarchy keys."),
         (

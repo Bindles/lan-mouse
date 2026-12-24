@@ -348,9 +348,11 @@ fn handoff_session_running() -> bool {
 
 fn peer_label(p: &Peer) -> String {
     let name = p.name.as_deref().unwrap_or("unknown");
+    let ips: Vec<String> = p.ip.iter().cloned().collect();
+    let name = crate::switch::display_name(name, &ips);
     match p.ip.as_deref() {
         Some(ip) => format!("{name} ({ip})"),
-        None => name.to_string(),
+        None => name,
     }
 }
 
@@ -556,13 +558,12 @@ mod tests {
         report.input.connected = true;
         assert_eq!(
             connection_summary(&report),
-            "Connection: CONNECTED - ASUS-TUF-Z790 (10.0.0.184) on left edge"
+            "Connection: CONNECTED - pon (10.0.0.184) on left edge"
         );
         report.peers[0].connected = false;
         report.input.connected = false;
         assert!(
-            connection_summary(&report)
-                .starts_with("Connection: NOT CONNECTED - waiting for ASUS-TUF-Z790")
+            connection_summary(&report).starts_with("Connection: NOT CONNECTED - waiting for pon")
         );
         report.services.mouse_active = false;
         assert!(connection_summary(&report).contains("lan-mouse start"));
